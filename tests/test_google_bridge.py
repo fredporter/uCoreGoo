@@ -1,4 +1,6 @@
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from udos_google.src.contracts import default_google_contract
 from udos_google.src.routes import GoogleBridgeRoutes
@@ -6,6 +8,10 @@ from udos_google.src.service import GoogleBridgeService
 
 
 class TestGoogleBridge(unittest.TestCase):
+    def setUp(self):
+        state = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict("os.environ", {"UDOS_HOME": state}))
+
     def test_contract_and_health(self):
         contract = default_google_contract()
         self.assertEqual(contract.capability_key, "google_ai_bridge")
