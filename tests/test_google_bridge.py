@@ -1,3 +1,4 @@
+from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -183,9 +184,33 @@ class TestGoogleBridge(unittest.TestCase):
         self.assertIn("/api/google/grounded-search", registered_paths)
         self.assertIn("/api/google/image/generate", registered_paths)
         self.assertIn("/api/google/code/execute", registered_paths)
-        self.assertIn("/api/google/drive/sync", registered_paths)
-        self.assertIn("/api/google/drive/scan", registered_paths)
-        self.assertIn("/api/google/drive/status", registered_paths)
+        # The runtime no longer exchanges file data with Drive. Editors are
+        # opened through a browser link, so the transfer routes stay absent.
+        self.assertFalse(any(path.startswith("/api/google/drive") for path in registered_paths))
+        self.assertIn("google_office_open", app)
+
+
+class TestGoogleOffice(unittest.TestCase):
+    def test_editor_links_carry_the_account_without_file_data(self):
+        from udos_google.src.office import open_office
+
+        link = open_office(Path("Report.xlsx"), b"", "spreadsheets", "me@example.com")
+
+        self.assertEqual(link, "https://docs.google.com/spreadsheets/?authuser=me%40example.com")
+
+    def test_shortcuts_resolve_to_the_cloud_file(self):
+        from udos_google.src.office import open_office
+
+        shortcut = b'{"url": "https://docs.google.com/document/d/abc_123/edit"}'
+        link = open_office(Path("Report.gdoc"), shortcut, "document")
+
+        self.assertEqual(link, "https://docs.google.com/document/d/abc_123/edit")
+
+    def test_other_domains_are_rejected(self):
+        from udos_google.src.office import open_office
+
+        with self.assertRaises(ValueError):
+            open_office(Path("Report.gdoc"), b"https://example.com/document/d/abc/edit", "document")
 
 
 if __name__ == "__main__":

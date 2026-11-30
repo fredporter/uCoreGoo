@@ -3,7 +3,7 @@
   "name": "uCore Google Bridge",
   "kind": "plugin",
   "version": "0.1.0",
-  "description": "Google bridge plugin for Gemini 2.0, Grounded Search, Drive mirror, and DreamBeans daily intelligence",
+  "description": "Google bridge plugin for Gemini 2.0, Grounded Search, editor links, and DreamBeans daily intelligence",
   "optional": true,
   "api_prefix": "/api/google",
   "entrypoint": "udos_google.setup",

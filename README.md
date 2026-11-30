@@ -33,3 +33,11 @@ This extension connects the sovereign uCore runtime with personal Google service
 ```bash
 python3 -m unittest discover
 ```
+
+## Google editors
+
+In uCore System → Profiles, open Manage Google OAuth. Authorize a personal
+Google account if you also use a Google Apps connection. Select a Vault file to open its Google editor. Drive shortcuts open the
+corresponding cloud file. Use the synced folder or a downloaded copy for local
+files. Presentations offer a local Marp import first.
+Use the browser’s install or add-to-dock command to install each web app.

@@ -266,6 +266,8 @@ async def handle_dreambeans_briefing(request: Any) -> Any:
 
 def register_routes(app: Any) -> None:
     """Register Google bridge plugin routes on a uCore application."""
+    from .office import open_office
+    app["google_office_open"] = open_office
     app.router.add_get("/api/google/health", handle_google_health)
     app.router.add_get("/api/google/contract", handle_google_contract)
     app.router.add_get("/api/google/oauth/contract", handle_google_oauth_contract)
@@ -274,11 +276,6 @@ def register_routes(app: Any) -> None:
     app.router.add_post("/api/google/grounded-search", handle_google_grounded_search)
     app.router.add_post("/api/google/image/generate", handle_google_image_generate)
     app.router.add_post("/api/google/code/execute", handle_google_code_execute)
-    app.router.add_post("/api/google/drive/sync", handle_google_drive_sync)
-    app.router.add_post("/api/google/drive/scan", handle_google_drive_scan)
-    app.router.add_get("/api/google/drive/sync", handle_google_drive_list)
-    app.router.add_get("/api/google/drive/sync/{id}", handle_google_drive_get)
-    app.router.add_get("/api/google/drive/status", handle_google_drive_status)
     app.router.add_get("/api/google/dreambeans/briefing", handle_dreambeans_briefing)
 
 
