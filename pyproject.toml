@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "udos-google"
-version = "0.1.0"
-description = "Google bridge contract and Wave G scaffolding"
+version = "0.2.0"
+description = "Optional Google bridge plugin: editor links, simulated Gemini surfaces, snapshot-driven DreamBeans"
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.10"
-dependencies = []
+requires-python = ">=3.12"
+dependencies = ["aiohttp>=3.9"]
 
 [project.urls]
 "Homepage" = "https://github.com/fredporter/uCoreGoo"
