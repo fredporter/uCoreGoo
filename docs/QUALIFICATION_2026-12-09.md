@@ -137,6 +137,10 @@ are `capture_daily_bean`, `drive_sync`, `sync_vault_directory`,
 3. Remote Drive/Vault writes and any `synced` state.
 4. Real uFlow task creation and run receipts from DreamBeans.
 5. Credential entry of any kind, in any form, in this repository.
+6. `package.json` still declares `main: dist/index.js` (no such file) and repeats
+   the `python3 -m unittest discover` script that `pyproject.toml` already owns;
+   it is a leftover npm manifest for a Python package and is not part of this
+   round's change set.
 
 ## 9. Verification log
 

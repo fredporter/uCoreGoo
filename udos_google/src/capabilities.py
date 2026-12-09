@@ -140,9 +140,3 @@ def require_mode(mode: str) -> str:
     if mode not in MODES:
         raise ValueError(f"Unsupported mode: {mode} (expected one of {', '.join(MODES)})")
     return mode
-
-
-def simulate(reason: str) -> Dict[str, Any]:
-    """Return the fields every simulated payload carries."""
-
-    return {"mode": SIMULATED, "simulated": True, "reason": reason}

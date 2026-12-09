@@ -13,7 +13,6 @@ from udos_google.src.capabilities import (
     SIMULATED,
     STATES,
     SURFACES,
-    UNAVAILABLE,
     ProviderUnavailable,
     build_inventory,
 )

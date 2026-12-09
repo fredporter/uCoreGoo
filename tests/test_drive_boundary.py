@@ -32,6 +32,9 @@ class TestDriveRecordStore(unittest.TestCase):
         self.assertEqual(two["record"]["revision"], 1)
         self.assertNotEqual(one["record"]["account"], two["record"]["account"])
         self.assertEqual(self.store.status()["count"], 2)
+        self.assertEqual(self.store.get("one@example.com", "note.md")["checksum"], one["record"]["checksum"])
+        self.assertIsNone(self.store.get("three@example.com", "note.md"))
+        self.assertEqual(self.store.status("two@example.com")["count"], 1)
 
     def test_the_revision_only_moves_when_the_content_changes(self):
         first = self.store.record("one@example.com", "note.md", "first")
