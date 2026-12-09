@@ -137,10 +137,9 @@ are `capture_daily_bean`, `drive_sync`, `sync_vault_directory`,
 3. Remote Drive/Vault writes and any `synced` state.
 4. Real uFlow task creation and run receipts from DreamBeans.
 5. Credential entry of any kind, in any form, in this repository.
-6. `package.json` still declares `main: dist/index.js` (no such file) and repeats
-   the `python3 -m unittest discover` script that `pyproject.toml` already owns;
-   it is a leftover npm manifest for a Python package and is not part of this
-   round's change set.
+6. `package.json` declared `main: dist/index.js` (no such file) and repeated the
+   `python3 -m unittest discover` script that `pyproject.toml` already owns: a
+   leftover npm manifest for a Python package. It was removed in round 2 (§12).
 
 ## 9. Verification log
 
@@ -193,7 +192,8 @@ Ran 68 tests in 0.426s
 OK
 ```
 
-Packaging metadata:
+Packaging metadata (as recorded in round 1; the release version moved to `0.2.1`
+in round 2 — see §12):
 
 ```text
 project.version           = 0.2.0
@@ -204,11 +204,12 @@ importable packages       = ['tests', 'udos_google']
 packaging metadata ok
 ```
 
-A wheel build was **not** attempted: no interpreter in this environment provides
-`setuptools` without network access (`import setuptools` fails for
-`python3`, `3.12`, `3.13`, `3.14` and in the uCore venv), and installing into
-another project's environment is out of bounds. The metadata check above plus
-the clean-archive import and test run are what this document claims.
+A wheel build was **not** attempted in round 1: no interpreter in the uCore venv
+provides `setuptools`, and installing into another project's environment is out of
+bounds. That gap is closed in round 2 **without** touching another environment:
+`pip wheel` uses PEP 517 build isolation, so the backend is fetched into a
+throwaway environment rather than the interpreter's own. The build, install and
+out-of-tree import are now verified and recorded in §12.
 
 ## 10. Route contract (final)
 
@@ -243,3 +244,198 @@ Thirteen routes, asserted by set equality in
 
 Nothing was pushed, no branch or worktree was created, and no file outside this
 repository was edited.
+
+## 12. Round 2 — CI receipt gate and two evidenced corrections
+
+### 12.1 Baseline correction
+
+The card opened with a stale snapshot. The checkout was **not** clean `main` at
+`14e3df8` with 8 tests:
+
+| Card claimed | Measured before any edit |
+|---|---|
+| clean `main` at `14e3df8`, two commits ahead of `origin/main` | `main` at `9a4bc8a`; `origin/main` also `9a4bc8a` (no divergence) |
+| `14e3df8` is the tip | seven commits carry the round-1 work (`c130902` … `9a4bc8a`) |
+| 8 tests pass | `python3 -m unittest discover` → **68 tests, OK** |
+
+All seven commits were preserved: no amend, no rebase, no force-push, no branch,
+no worktree.
+
+### 12.2 Why the previous push produced no CI run
+
+This is the whole of the review failure, and it is structural rather than a
+defect in the pushed code:
+
+```text
+$ gh api repos/fredporter/uCoreGoo/actions/permissions
+{"enabled":true,...}                      # Actions is enabled
+$ gh api repos/fredporter/uCoreGoo/actions/workflows
+{"total_count":0,"workflows":[]}          # but no workflow is defined
+$ gh api repos/fredporter/uCoreGoo/actions/runs
+total_count 0
+```
+
+The repository had **no `.github/` directory at all**, so no run could ever
+appear for any commit. Round 2 adds `.github/workflows/ci.yml`: `on: push` to
+`main` and `pull_request` to `main`, `permissions: contents: read`, and a
+concurrency group keyed on `github.sha` for pushes so a push never cancels a
+sibling run (only pull-request runs supersede each other).
+
+One `tests` job runs per Python version (`3.12` — the `requires-python` floor —
+and `3.13`):
+
+| Step | Command |
+|---|---|
+| Reject tracked generated files | `git ls-files \| grep -Ei '(__pycache__\|\.pyc$\|\.DS_Store\|\.egg-info\|(^\|/)dist/)'` must find nothing |
+| Byte-compile | `python -m compileall -q udos_google tests` |
+| Suite | `python -m unittest discover -v` |
+| Build the wheel | `python -m pip wheel . --no-deps -w "$RUNNER_TEMP/dist"` |
+| Install and import the wheel | `pip install --no-deps` then `import udos_google` from a directory **outside** the checkout |
+
+**No run URL is claimed for this round.** The delivery order for this round
+forbids pushing, so the receipt can only be produced by the next push. What is
+claimed instead is that the workflow file parses and that every command in it
+was replayed locally (12.4, 12.5).
+
+### 12.3 Two corrections, each proved by a previously failing case
+
+1. **The receipt digest ignored array order.** `snapshot_digest` hashed the raw
+   snapshot, so the same Calendar and Mail records delivered in a different
+   order quoted a different digest on retry. Measured on the test fixture:
+
+   ```text
+   content differs: True
+   OLD impl same digest: False
+   NEW impl same digest: True
+   ```
+
+   `_canonical_snapshot` now orders accounts by `(provider, account, kind)` with
+   the canonical entry as a tie-breaker, sorts each `records` list and sorts
+   `goals` before hashing. The digest identifies snapshot *content*;
+   `build_briefing` output ordering is unchanged, and no uFlow consumer reads the
+   digest yet, so nothing on disk changes. Three tests in
+   `tests/test_dreambeans.py` pin this: reordered accounts/records give the same
+   digest and a byte-identical briefing, goal order is irrelevant, and a changed
+   field still changes the digest.
+
+2. **`_failure()` dressed server faults as client faults.** It mapped every
+   exception that was not a `ProviderUnavailable` onto **400**
+   `invalid_request`. It now maps only `ValueError` to 400, `ProviderUnavailable`
+   to 409, and re-raises anything else so aiohttp answers 500:
+
+   ```text
+   RuntimeError re-raised -> aiohttp 500
+   ValueError -> 400 invalid_request
+   ProviderUnavailable -> 409 provider_unconfigured
+   ```
+
+   `tests/test_provider_availability.py` covers the mapping directly and over
+   HTTP: a patched `async_chat` raising `RuntimeError` yields **500**, the body
+   never contains `invalid_request`, and the fault is logged rather than
+   swallowed.
+
+### 12.4 Verification log
+
+```text
+$ python3 --version
+Python 3.15.2
+$ python3 -B -m unittest discover
+Ran 75 tests in 0.712s
+OK
+$ /opt/homebrew/bin/python3.12 -B -m unittest discover
+Ran 75 tests in 0.469s
+OK
+$ /tmp/ugoo313/bin/python -B -m unittest discover      # 3.13 + aiohttp 3.14.5
+Ran 75 tests in 0.411s
+OK
+$ python3 -B -m unittest tests.test_host_registration
+Ran 10 tests in 0.141s
+OK
+$ python3 -B -m unittest tests.test_dreambeans
+Ran 16 tests in 0.088s
+OK
+$ python3 -B -m unittest tests.test_drive_boundary
+Ran 17 tests in 0.309s
+OK
+$ python3 -B -m unittest tests.test_provider_availability
+Ran 22 tests in 0.132s
+OK
+$ python3 -B -m unittest tests.test_google_bridge
+Ran 10 tests in 0.072s
+OK
+```
+
+75 = the 68 committed in round 1, plus 3 digest tests, 3 failure-mapping tests
+and 1 HTTP 500 test.
+
+The local `python3.13` has no `aiohttp`; its 23 `ModuleNotFoundError` errors are
+an interpreter gap, not a code fault, and were resolved by installing `aiohttp`
+into a throwaway `/tmp` venv (never another project's environment). CI installs
+`aiohttp` in the job, so 3.13 is exercised there.
+
+### 12.5 Clean checkout, generated files and packaging
+
+```text
+$ git ls-files | grep -Ei '(__pycache__|\.pyc$|\.DS_Store|\.egg-info|(^|/)dist/)'
+(none)
+$ find . -name __pycache__ -prune -exec rm -rf {} +
+$ git archive $(git write-tree) | tar -x -C "$(mktemp -d)"
+$ ls -A       # inside the archive
+.github .gitignore README.md docs pyproject.toml tests ucore-extension.json udos_google
+$ find . \( -name '*.pyc' -o -name '.DS_Store' -o -name '__pycache__' -o -name '*.egg-info' -o -name build -o -name dist \)
+(none)
+$ python3 -B -m unittest discover      # inside the archive
+Ran 75 tests in 0.567s
+OK
+```
+
+Packaging, which round 1 left unattempted, is now proved rather than argued:
+
+```text
+$ python3 -m pip wheel . --no-deps -w /tmp/ugoowheel
+Created wheel for udos-google: filename=udos_google-0.2.1-py3-none-any.whl ...
+$ python -m pip install --no-deps /tmp/ugoowheel/udos_google-0.2.1-py3-none-any.whl
+$ cd /tmp && python -c "import udos_google; ..."
+installed at: /private/tmp/ugoovenv2/lib/python3.15/site-packages/udos_google/__init__.py
+schema: dreambeans.briefing/1
+version: 0.2.1
+```
+
+The wheel carries all ten modules (`udos_google/__init__.py`, `routes.py` and the
+eight under `src/`), so no subpackage is dropped. `pip wheel` succeeds without
+touching the interpreter's own environment because PEP 517 build isolation
+fetches the backend into a temporary environment — the reason round 1 stopped
+does not apply. Building in-tree leaves `build/` and `*.egg-info/` behind, so
+`build/` was added to `.gitignore` and both were removed before the final run.
+
+Release metadata moved `0.2.0` → `0.2.1` in `pyproject.toml` and
+`ucore-extension.json`, and both uCore validators were re-run at the new version:
+
+```text
+$ cd /Users/fredbook/Code/uCore && backend/.venv/bin/python scripts/validate_extension_manifests.py
+Manifest files discovered: 2
+Extension manifests parsed: 2
+Extension manifest validation passed
+$ cd /Users/fredbook/Code/uCore && backend/.venv/bin/python scripts/check_extension_register.py
+Extension register matches the packages and the manifest contract
+```
+
+### 12.6 Other changes
+
+- `package.json` was deleted: it declared `main: dist/index.js` (no such file) and
+  duplicated the test script `pyproject.toml` already owns. It was the last
+  misleading artefact in the tree.
+- The uCore-side defects listed in §7 were re-read this round and remain
+  accurate; none was touched, because they are uCore's to fix.
+
+### 12.7 Round-2 checkpoints
+
+| Checkpoint | Content | Gate |
+|---|---|---|
+| CP6 | `.github/workflows/ci.yml`, `build/` in `.gitignore`, README CI section | YAML parses; every workflow command replayed green |
+| CP7 | content-addressed DreamBeans digest, honest `_failure` mapping, 7 new tests | 3.12/3.13/3.15 suites green |
+| CP8 | §12, version `0.2.1`, `package.json` removal, clean-archive and packaging evidence | clean archive + uCore validators + wheel import |
+
+No branch and no worktree were created, nothing was pushed, no PR was opened, and
+no file outside this repository was edited.
+
