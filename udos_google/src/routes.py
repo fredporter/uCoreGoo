@@ -102,10 +102,14 @@ class GoogleBridgeRoutes:
 
         return self.service.execute_notebook_cell(code, language=language, mode=mode)
 
-    def dreambean_briefing(self) -> Dict[str, Any]:
-        """Handle GET /api/google/dreambeans/briefing."""
+    def dreambean_briefing(
+        self,
+        snapshot: Dict[str, Any] | None = None,
+        date: str | None = None,
+    ) -> Dict[str, Any]:
+        """Handle GET/POST /api/google/dreambeans/briefing."""
 
-        return self.service.generate_dreambean_briefing()
+        return self.service.dreambean_briefing(snapshot, date=date)
 
     def sync_drive(
         self,
@@ -390,6 +394,22 @@ async def handle_dreambeans_briefing(_request: Any) -> Any:
     return web.json_response(get_routes().dreambean_briefing())
 
 
+async def handle_dreambeans_briefing_post(request: Any) -> Any:
+    """POST /api/google/dreambeans/briefing — synthesise a supplied snapshot."""
+
+    from aiohttp import web
+
+    body, error = await _json_body(request)
+    if error is not None:
+        return error
+    snapshot = body.get("snapshot") if isinstance(body.get("snapshot"), dict) else body
+    try:
+        res = get_routes().dreambean_briefing(snapshot, date=body.get("date"))
+    except ValueError as exc:
+        return _failure(exc)
+    return web.json_response(res)
+
+
 def register_routes(app: Any) -> None:
     """Register Google bridge plugin routes on a uCore application."""
 
@@ -405,3 +425,4 @@ def register_routes(app: Any) -> None:
     app.router.add_post("/api/google/image/generate", handle_google_image_generate)
     app.router.add_post("/api/google/code/execute", handle_google_code_execute)
     app.router.add_get("/api/google/dreambeans/briefing", handle_dreambeans_briefing)
+    app.router.add_post("/api/google/dreambeans/briefing", handle_dreambeans_briefing_post)

@@ -64,7 +64,7 @@ python3 -m unittest discover
 ## Host registration
 
 The package declares itself in `ucore-extension.json` as an **optional** `plugin`
-with `api_prefix: /api/google`; `register_routes(app)` registers exactly nine
+with `api_prefix: /api/google`; `register_routes(app)` registers its declared
 routes plus the `google_office_open` app key, and nothing else. Registration
 touches no filesystem path and reads no enable/disable state, so a host toggle
 can only decide whether the routes exist.

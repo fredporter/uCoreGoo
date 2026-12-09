@@ -18,6 +18,7 @@ from .capabilities import (
     require_mode,
 )
 from .contracts import GoogleBridgeContract, default_google_contract
+from .dreambeans import build_briefing, needs_snapshot
 
 
 class GoogleBridgeService:
@@ -487,64 +488,16 @@ class GoogleBridgeService:
             "record": record,
         }
 
-    def capture_daily_bean(self, payload: Dict[str, Any] | None = None) -> Dict[str, Any]:
-        """Capture workspace state into a Daily Bean record for morning briefing."""
-        udos_home = os.environ.get("UDOS_HOME", str(Path.home() / "Code" / ".udos"))
-        bean_dir = Path(udos_home) / "dreambeans"
-        try:
-            bean_dir.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
+    def dreambean_briefing(
+        self,
+        snapshot: Dict[str, Any] | None = None,
+        date: str | None = None,
+    ) -> Dict[str, Any]:
+        """Return a briefing for a supplied snapshot, or ask the caller for one."""
 
-        import datetime
-        today_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
-        bean_data = payload or {
-            "date": today_str,
-            "status": "active",
-            "goals": [
-                "Complete offline document production milestone",
-                "Verify standalone product release readiness",
-            ],
-            "context": {
-                "active_surfaces": ["dashboard", "notebook", "workflow"],
-            },
-        }
-
-        record = {
-            "status": "success",
-            "date": today_str,
-            "bean": bean_data,
-            "path": str(bean_dir / f"{today_str}.yaml"),
-        }
-        return record
-
-    def generate_dreambean_briefing(self, date: str | None = None) -> Dict[str, Any]:
-        """Generate structured morning briefing from workspace state and DreamBeans."""
-        bean_record = self.capture_daily_bean()
-        bean = bean_record.get("bean", {})
-        goals = bean.get("goals", [])
-        projects = bean.get("projects", [])
-
-        today_items = [f"Goal: {g}" for g in goals] or ["Review daily priorities"]
-        next_items = [
-            f"{p.get('name')}: {p.get('next_step')}"
-            for p in projects
-            if p.get("next_step")
-        ] or ["Advance offline notebook and standalone releases"]
-        watch_items = [
-            "Maintain offline-first document boundaries",
-            "Verify local storage path policies",
-        ]
-
-        return {
-            "status": "success",
-            "date": bean.get("date"),
-            "briefing": {
-                "today": today_items,
-                "next": next_items,
-                "watch": watch_items,
-            },
-        }
+        if snapshot is None:
+            return needs_snapshot()
+        return build_briefing(snapshot, date=date)
 
     def sync_vault_directory(self, vault_dir: str | Path | None = None) -> Dict[str, Any]:
         """Scan local vault directory and synchronize mirror records."""
