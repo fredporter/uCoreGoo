@@ -165,6 +165,7 @@ deliberately does not re-implement the flag.
 │   ├── test_google_bridge.py
 │   ├── test_host_registration.py
 │   └── test_provider_availability.py
+├── .github/workflows/ci.yml
 ├── docs/QUALIFICATION_2026-12-09.md
 ├── pyproject.toml
 ├── ucore-extension.json
@@ -180,3 +181,26 @@ python3 -m unittest discover
 The suite is self-contained: every assertion runs against a `TemporaryDirectory`,
 patches `HOME`/`UDOS_HOME` where a path matters, and sends no real message, uses
 no credential and performs no outbound call.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main` and on pull requests, so a
+pushed commit has an Actions receipt to review. The concurrency group is keyed on
+`github.sha` for pushes, which means a push never cancels a sibling run; only
+pull-request runs supersede each other.
+
+One `tests` job runs per Python version (`3.12`, the declared floor, and `3.13`),
+and each step replays a check that is also runnable by hand:
+
+| Step | Command |
+|---|---|
+| Reject tracked generated files | `git ls-files \| grep -Ei '(__pycache__\|\.pyc$\|\.DS_Store\|\.egg-info\|(^\|/)dist/)'` must find nothing |
+| Byte-compile | `python -m compileall -q udos_google tests` |
+| Suite | `python -m unittest discover -v` |
+| Build the wheel | `python -m pip wheel . --no-deps -w "$RUNNER_TEMP/dist"` |
+| Install and import the wheel | `pip install --no-deps dist/*.whl` then `import udos_google` from **outside** the checkout |
+
+The import step runs from a directory outside the working copy so it resolves the
+installed wheel instead of the source directory; that is what makes the packaging
+check meaningful. Building in-tree leaves `build/` and `*.egg-info/` behind, so
+both are ignored and neither is tracked.

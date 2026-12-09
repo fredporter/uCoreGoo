@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # Engineering reviews require a receipt for each pushed commit, so a push never
+  # cancels a sibling run; only pull-request runs supersede each other.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 is the declared floor in pyproject.toml; 3.13 is the current release.
+        python-version: ["3.12", "3.13"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install the runtime dependency
+        run: python -m pip install --upgrade pip aiohttp
+
+      - name: Reject tracked generated files
+        run: |
+          if git ls-files | grep -Ei '(__pycache__|\.pyc$|\.DS_Store|\.egg-info|(^|/)dist/)'; then
+            echo "::error::Generated files are tracked and must be removed from the index."
+            exit 1
+          fi
+          echo "No generated files are tracked."
+
+      - name: Byte-compile the package and tests
+        run: python -m compileall -q udos_google tests
+
+      - name: Run the suite
+        run: python -m unittest discover -v
+
+      - name: Build the wheel
+        run: python -m pip wheel . --no-deps -w "$RUNNER_TEMP/dist"
+
+      - name: Install the wheel and import it outside the checkout
+        # cwd is deliberately outside the source tree so the import resolves to the
+        # installed wheel rather than the checkout.
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m pip install --no-deps "$RUNNER_TEMP"/dist/*.whl
+          python -c "import udos_google, udos_google.src.dreambeans as d; print('import ok', udos_google.__file__); print(d.SCHEMA)"
