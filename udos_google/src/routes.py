@@ -1,14 +1,23 @@
-"""Route handlers for Google bridge scaffolding."""
+"""Route handlers for the Google bridge plugin."""
 
 from __future__ import annotations
 
 from typing import Any, Dict
 
+from .capabilities import ProviderUnavailable
 from .service import GoogleBridgeService
+
+CREDENTIAL_FIELDS = (
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+    "GOOGLE_REFRESH_TOKEN",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+)
 
 
 class GoogleBridgeRoutes:
-    """Container for Wave G route handlers."""
+    """Container for the Google bridge route handlers."""
 
     def __init__(self, service: GoogleBridgeService):
         self.service = service
@@ -33,25 +42,70 @@ class GoogleBridgeRoutes:
         return {
             "status": "success",
             "token_ownership": contract["token_ownership"],
-            "required_secrets": list(contract["oauth_required_secrets"]),
+            "delegated_to": contract["delegated_to"],
             "pkce_required": contract["oauth_pkce_required"],
             "oauth_endpoints": list(contract["oauth_endpoints"]),
             "oauth_scopes": list(contract["oauth_scopes"]),
         }
 
-    def oauth_readiness(self, provided_secrets: Dict[str, str] | None = None) -> Dict[str, Any]:
-        """Handle POST /api/google/oauth/readiness."""
+    def oauth_readiness(self) -> Dict[str, Any]:
+        """Handle POST /api/google/oauth/readiness.
 
-        readiness = self.service.oauth_readiness(provided_secrets)
-        return {
-            "status": "success" if readiness["ready"] else "blocked",
-            **readiness,
-        }
+        Authorization is owned by uCore Connections; there is no local token
+        store to report on, and credentials posted here are rejected by the
+        HTTP handler.
+        """
 
-    def chat(self, provider: str, prompt: str, session_id: str = "default") -> Dict[str, Any]:
+        return self.service.oauth_readiness()
+
+    def chat(
+        self,
+        provider: str,
+        prompt: str,
+        session_id: str = "default",
+        mode: str = "simulated",
+    ) -> Dict[str, Any]:
         """Handle POST /api/google/chat."""
 
-        return self.service.chat_message(provider, prompt, session_id=session_id)
+        return self.service.chat_message(provider, prompt, session_id=session_id, mode=mode)
+
+    def grounded_search(
+        self,
+        query: str,
+        session_id: str = "default",
+        mode: str = "simulated",
+    ) -> Dict[str, Any]:
+        """Handle POST /api/google/grounded-search."""
+
+        return self.service.grounded_search(query, session_id=session_id, mode=mode)
+
+    def generate_image(
+        self,
+        prompt: str,
+        style_preset: str = "mono_teletext",
+        aspect_ratio: str = "1:1",
+        mode: str = "simulated",
+    ) -> Dict[str, Any]:
+        """Handle POST /api/google/image/generate."""
+
+        return self.service.generate_image(
+            prompt, style_preset=style_preset, aspect_ratio=aspect_ratio, mode=mode
+        )
+
+    def execute_code(
+        self,
+        code: str,
+        language: str = "python",
+        mode: str = "simulated",
+    ) -> Dict[str, Any]:
+        """Handle POST /api/google/code/execute."""
+
+        return self.service.execute_notebook_cell(code, language=language, mode=mode)
+
+    def dreambean_briefing(self) -> Dict[str, Any]:
+        """Handle GET /api/google/dreambeans/briefing."""
+
+        return self.service.generate_dreambean_briefing()
 
     def sync_drive(
         self,
@@ -63,23 +117,6 @@ class GoogleBridgeRoutes:
 
         return self.service.drive_sync(document_id, content, vault_path=vault_path)
 
-    def grounded_search(self, query: str, session_id: str = "default") -> Dict[str, Any]:
-        """Handle POST /api/google/grounded-search."""
-
-        return self.service.grounded_search(query, session_id=session_id)
-
-    def generate_image(
-        self,
-        prompt: str,
-        style_preset: str = "mono_teletext",
-        aspect_ratio: str = "1:1",
-    ) -> Dict[str, Any]:
-        """Handle POST /api/google/image/generate."""
-
-        return self.service.generate_image(
-            prompt, style_preset=style_preset, aspect_ratio=aspect_ratio
-        )
-
     def scan_vault(self, vault_path: str | None = None) -> Dict[str, Any]:
         """Handle POST /api/google/drive/scan."""
 
@@ -90,31 +127,18 @@ class GoogleBridgeRoutes:
 
         record = self.service.get_drive_record(document_id)
         if record is None:
-            return {
-                "status": "missing",
-                "document_id": document_id,
-            }
-        return {
-            "status": "success",
-            "record": record,
-        }
+            return {"status": "missing", "document_id": document_id}
+        return {"status": "success", "record": record}
 
     def list_drive_records(self) -> Dict[str, Any]:
         """Handle GET /api/google/drive/sync."""
 
         records = self.service.list_drive_records()
-        return {
-            "status": "success",
-            "count": len(records),
-            "records": records,
-        }
-
-    def execute_code(self, code: str, language: str = "python") -> Dict[str, Any]:
-        """Handle POST /api/google/code/execute."""
-        return self.service.execute_notebook_cell(code, language=language)
+        return {"status": "success", "count": len(records), "records": records}
 
     def get_vault_status(self, vault_path: str | None = None) -> Dict[str, Any]:
         """Handle GET /api/google/drive/status."""
+
         return self.service.get_vault_sync_status(vault_path)
 
 
@@ -123,150 +147,254 @@ class GoogleBridgeRoutes:
 _default_routes: GoogleBridgeRoutes | None = None
 
 
-
 def get_routes() -> GoogleBridgeRoutes:
-    """Return singleton GoogleBridgeRoutes instance."""
+    """Return the singleton GoogleBridgeRoutes instance."""
+
     global _default_routes
     if _default_routes is None:
         _default_routes = GoogleBridgeRoutes(GoogleBridgeService())
     return _default_routes
 
 
+def _failure(exc: Exception) -> Any:
+    """Map a handler failure onto the documented HTTP status."""
+
+    from aiohttp import web
+
+    if isinstance(exc, ProviderUnavailable):
+        return web.json_response(exc.as_dict(), status=409)
+    return web.json_response(
+        {"status": "error", "code": "invalid_request", "message": str(exc)},
+        status=400,
+    )
+
+
+async def _json_body(request: Any) -> tuple[Dict[str, Any] | None, Any]:
+    """Return (body, error_response) for a JSON request."""
+
+    from aiohttp import web
+
+    try:
+        body = await request.json()
+    except Exception:
+        return None, web.json_response(
+            {"status": "error", "code": "invalid_json", "message": "Invalid JSON body"},
+            status=400,
+        )
+    if body is None:
+        return {}, None
+    if not isinstance(body, dict):
+        return None, web.json_response(
+            {
+                "status": "error",
+                "code": "invalid_json",
+                "message": "JSON body must be an object",
+            },
+            status=400,
+        )
+    return body, None
+
+
 async def handle_google_health(_request: Any) -> Any:
     """GET /api/google/health."""
+
     from aiohttp import web
+
     return web.json_response(get_routes().health())
 
 
 async def handle_google_contract(_request: Any) -> Any:
     """GET /api/google/contract."""
+
     from aiohttp import web
+
     return web.json_response(get_routes().get_contract())
 
 
 async def handle_google_oauth_contract(_request: Any) -> Any:
     """GET /api/google/oauth/contract."""
+
     from aiohttp import web
+
     return web.json_response(get_routes().oauth_contract())
 
 
 async def handle_google_oauth_readiness(request: Any) -> Any:
-    """POST /api/google/oauth/readiness."""
+    """POST /api/google/oauth/readiness.
+
+    The body is never read for credentials: authorization belongs to uCore
+    Connections, so a body carrying secrets is rejected rather than trusted.
+    """
+
     from aiohttp import web
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    return web.json_response(get_routes().oauth_readiness(body))
+
+    body, error = await _json_body(request)
+    if error is not None:
+        return error
+
+    posted = sorted(field for field in CREDENTIAL_FIELDS if field in (body or {}))
+    if posted:
+        readiness = get_routes().oauth_readiness()
+        return web.json_response(
+            {
+                "status": "rejected",
+                "code": "secrets_not_accepted",
+                "delegated_to": readiness["delegated_to"],
+                "message": (
+                    "This package does not accept credentials in a request body: "
+                    + ", ".join(posted)
+                ),
+                "remedy": readiness["remedy"],
+            },
+            status=400,
+        )
+
+    return web.json_response(get_routes().oauth_readiness())
 
 
 async def handle_google_chat(request: Any) -> Any:
     """POST /api/google/chat."""
+
     from aiohttp import web
+
+    body, error = await _json_body(request)
+    if error is not None:
+        return error
     try:
-        body = await request.json()
-    except Exception:
-        return web.json_response({"error": "Invalid JSON body"}, status=400)
-    provider = body.get("provider", "gemini")
-    prompt = body.get("prompt", "")
-    session_id = body.get("session_id", "default")
-    res = await get_routes().service.async_chat(provider, prompt, session_id)
+        res = await get_routes().service.async_chat(
+            body.get("provider", "gemini"),
+            body.get("prompt", ""),
+            session_id=body.get("session_id", "default"),
+            mode=body.get("mode", "simulated"),
+        )
+    except (ProviderUnavailable, ValueError) as exc:
+        return _failure(exc)
     return web.json_response(res)
 
 
 async def handle_google_grounded_search(request: Any) -> Any:
     """POST /api/google/grounded-search."""
+
     from aiohttp import web
+
+    body, error = await _json_body(request)
+    if error is not None:
+        return error
     try:
-        body = await request.json()
-    except Exception:
-        return web.json_response({"error": "Invalid JSON body"}, status=400)
-    query = body.get("query", "")
-    session_id = body.get("session_id", "default")
-    res = await get_routes().service.async_grounded_search(query, session_id)
+        res = await get_routes().service.async_grounded_search(
+            body.get("query", ""),
+            session_id=body.get("session_id", "default"),
+            mode=body.get("mode", "simulated"),
+        )
+    except (ProviderUnavailable, ValueError) as exc:
+        return _failure(exc)
     return web.json_response(res)
 
 
 async def handle_google_image_generate(request: Any) -> Any:
     """POST /api/google/image/generate."""
+
     from aiohttp import web
+
+    body, error = await _json_body(request)
+    if error is not None:
+        return error
     try:
-        body = await request.json()
-    except Exception:
-        return web.json_response({"error": "Invalid JSON body"}, status=400)
-    prompt = body.get("prompt", "")
-    style_preset = body.get("style_preset", "mono_teletext")
-    aspect_ratio = body.get("aspect_ratio", "1:1")
-    res = await get_routes().service.async_generate_image(prompt, style_preset, aspect_ratio)
+        res = await get_routes().service.async_generate_image(
+            body.get("prompt", ""),
+            style_preset=body.get("style_preset", "mono_teletext"),
+            aspect_ratio=body.get("aspect_ratio", "1:1"),
+            mode=body.get("mode", "simulated"),
+        )
+    except (ProviderUnavailable, ValueError) as exc:
+        return _failure(exc)
+    return web.json_response(res)
+
+
+async def handle_google_code_execute(request: Any) -> Any:
+    """POST /api/google/code/execute."""
+
+    from aiohttp import web
+
+    body, error = await _json_body(request)
+    if error is not None:
+        return error
+    try:
+        res = await get_routes().service.async_execute_notebook_cell(
+            body.get("code", ""),
+            language=body.get("language", "python"),
+            mode=body.get("mode", "simulated"),
+        )
+    except (ProviderUnavailable, ValueError) as exc:
+        return _failure(exc)
     return web.json_response(res)
 
 
 async def handle_google_drive_sync(request: Any) -> Any:
     """POST /api/google/drive/sync."""
+
     from aiohttp import web
-    try:
-        body = await request.json()
-    except Exception:
-        return web.json_response({"error": "Invalid JSON body"}, status=400)
-    doc_id = body.get("document_id", "")
-    content = body.get("content", "")
-    vault_path = body.get("vault_path")
-    return web.json_response(get_routes().sync_drive(doc_id, content, vault_path))
+
+    body, error = await _json_body(request)
+    if error is not None:
+        return error
+    return web.json_response(
+        get_routes().sync_drive(
+            body.get("document_id", ""),
+            body.get("content", ""),
+            vault_path=body.get("vault_path"),
+        )
+    )
 
 
 async def handle_google_drive_list(_request: Any) -> Any:
     """GET /api/google/drive/sync."""
+
     from aiohttp import web
+
     return web.json_response(get_routes().list_drive_records())
 
 
 async def handle_google_drive_get(request: Any) -> Any:
     """GET /api/google/drive/sync/{id}."""
+
     from aiohttp import web
-    doc_id = request.match_info.get("id", "")
-    return web.json_response(get_routes().get_drive_record(doc_id))
+
+    return web.json_response(get_routes().get_drive_record(request.match_info.get("id", "")))
 
 
 async def handle_google_drive_scan(request: Any) -> Any:
     """POST /api/google/drive/scan."""
+
     from aiohttp import web
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    vault_path = body.get("vault_path")
-    return web.json_response(get_routes().scan_vault(vault_path))
+
+    body, error = await _json_body(request)
+    if error is not None:
+        return error
+    return web.json_response(get_routes().scan_vault(body.get("vault_path")))
 
 
 async def handle_google_drive_status(request: Any) -> Any:
     """GET /api/google/drive/status."""
+
     from aiohttp import web
-    vault_path = request.query.get("vault_path")
-    return web.json_response(get_routes().get_vault_status(vault_path))
+
+    return web.json_response(get_routes().get_vault_status(request.query.get("vault_path")))
 
 
-async def handle_google_code_execute(request: Any) -> Any:
-    """POST /api/google/code/execute."""
-    from aiohttp import web
-    try:
-        body = await request.json()
-    except Exception:
-        return web.json_response({"error": "Invalid JSON body"}, status=400)
-    code = body.get("code", "")
-    language = body.get("language", "python")
-    res = await get_routes().service.async_execute_notebook_cell(code, language=language)
-    return web.json_response(res)
-
-
-async def handle_dreambeans_briefing(request: Any) -> Any:
+async def handle_dreambeans_briefing(_request: Any) -> Any:
     """GET /api/google/dreambeans/briefing."""
+
     from aiohttp import web
-    return web.json_response(get_routes().service.generate_dreambean_briefing())
+
+    return web.json_response(get_routes().dreambean_briefing())
 
 
 def register_routes(app: Any) -> None:
     """Register Google bridge plugin routes on a uCore application."""
+
     from .office import open_office
+
     app["google_office_open"] = open_office
     app.router.add_get("/api/google/health", handle_google_health)
     app.router.add_get("/api/google/contract", handle_google_contract)
@@ -277,5 +405,3 @@ def register_routes(app: Any) -> None:
     app.router.add_post("/api/google/image/generate", handle_google_image_generate)
     app.router.add_post("/api/google/code/execute", handle_google_code_execute)
     app.router.add_get("/api/google/dreambeans/briefing", handle_dreambeans_briefing)
-
-

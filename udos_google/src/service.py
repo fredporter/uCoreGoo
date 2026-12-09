@@ -9,6 +9,14 @@ import time
 from pathlib import Path
 from typing import Any, Dict
 
+from .capabilities import (
+    IMPLEMENTED,
+    REMEDY_API_KEY,
+    REMEDY_SIMULATED,
+    ProviderUnavailable,
+    build_inventory,
+    require_mode,
+)
 from .contracts import GoogleBridgeContract, default_google_contract
 
 
@@ -53,52 +61,84 @@ class GoogleBridgeService:
 
         return self.contract.as_dict()
 
-    def oauth_readiness(self, secrets: Dict[str, str] | None = None) -> Dict[str, Any]:
-        """Evaluate OAuth/token ownership prerequisites."""
+    def oauth_readiness(self) -> Dict[str, Any]:
+        """Report that Google authorization is owned by uCore Connections."""
 
-        provided = secrets or {}
-        missing = [
-            key for key in self.contract.oauth_required_secrets
-            if not str(provided.get(key, "")).strip()
-        ]
-        ready = len(missing) == 0
         return {
-            "ready": ready,
+            "status": "delegated",
+            "ready": False,
+            "delegated_to": self.contract.delegated_to,
             "token_ownership": self.contract.token_ownership,
             "pkce_required": self.contract.oauth_pkce_required,
-            "required_secrets": list(self.contract.oauth_required_secrets),
-            "missing_secrets": missing,
+            "oauth_scopes": list(self.contract.oauth_scopes),
+            "remedy": (
+                "Authorize Google in uCore System -> Profiles -> Manage Google OAuth. "
+                "This package stores no Google token and performs no PKCE exchange."
+            ),
         }
 
     def api_key_readiness(self, secrets: Dict[str, str] | None = None) -> Dict[str, Any]:
-        """Evaluate Gemini/Google API key availability."""
-        import os
+        """Evaluate Gemini/Google API key availability from the host environment."""
+
         provided = secrets or {}
-        key = (
-            provided.get("GEMINI_API_KEY")
-            or provided.get("GOOGLE_API_KEY")
-            or os.environ.get("GEMINI_API_KEY")
-            or os.environ.get("GOOGLE_API_KEY")
-            or ""
+        supplied = str(
+            provided.get("GEMINI_API_KEY") or provided.get("GOOGLE_API_KEY") or ""
         ).strip()
+        key = supplied or self._api_key()
         return {
             "ready": bool(key),
             "key_present": bool(key),
-            "key_source": "env" if key and not provided else ("provided" if key else "none"),
+            "key_source": "provided" if supplied else ("env" if key else "none"),
         }
 
-    def health(self) -> Dict[str, Any]:
-        """Return health payload used for preflight checks."""
+    def _api_key(self) -> str:
+        """Return the configured Gemini/Google API key, if the host supplied one."""
 
-        oauth = self.oauth_readiness({})
+        return (
+            os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+        ).strip()
+
+    def _live_remedy(self, provider: str) -> str:
+        """Explain how a caller reaches the live path for one provider."""
+
+        if provider == "gems":
+            return "Google Gems has no public API. " + REMEDY_SIMULATED
+        if self.api_key_readiness()["ready"]:
+            return (
+                "Use the HTTP route, which performs the live Gemini request when a key "
+                "is present; the synchronous helper is simulated only."
+            )
+        return REMEDY_API_KEY
+
+    def _validate_preset(self, style_preset: str) -> None:
+        """Reject image presets the contract does not declare."""
+
+        presets = tuple(getattr(self.contract, "image_presets", ()))
+        if style_preset not in presets:
+            raise ValueError(
+                f"Unsupported style preset: {style_preset} "
+                f"(expected one of {', '.join(presets)})"
+            )
+
+    def health(self) -> Dict[str, Any]:
+        """Return the advertised capability inventory and provider state."""
+
         api_key = self.api_key_readiness()
+        inventory = build_inventory(api_key_ready=api_key["ready"])
         return {
-            "status": "ok",
+            "status": "ok" if api_key["ready"] else "degraded",
+            "reachability": "local",
             "service": "udos-google",
             "capability": self.contract.capability_key,
-            "oauth_ready": oauth["ready"],
-            "token_ownership": oauth["token_ownership"],
+            "oauth_ready": False,
+            "oauth": "delegated",
+            "delegated_to": self.contract.delegated_to,
+            "token_ownership": self.contract.token_ownership,
             "api_key_ready": api_key["ready"],
+            "live_surfaces": sorted(
+                name for name, cap in inventory.items() if cap["state"] == IMPLEMENTED
+            ),
+            "capabilities": inventory,
             "supported_models": list(getattr(self.contract, "supported_models", ())),
             "image_presets": list(getattr(self.contract, "image_presets", ())),
         }
@@ -108,50 +148,57 @@ class GoogleBridgeService:
         provider: str,
         prompt: str,
         session_id: str = "default",
+        mode: str = "simulated",
     ) -> Dict[str, Any]:
-        """Session-aware chat thin slice for Gemini/Gems."""
+        """Session-aware simulated chat for the Gemini/Gems targets."""
 
+        require_mode(mode)
         if provider not in self.contract.chat_targets:
             raise ValueError(f"Unsupported provider: {provider}")
+        if mode == "live":
+            raise ProviderUnavailable(provider, self._live_remedy(provider))
 
         session = self._chat_sessions.setdefault(session_id, [])
         session.append({"role": "user", "content": prompt})
 
         response_prefix = "Gemini" if provider == "gemini" else "Gems"
-        response_text = f"{response_prefix} thin-slice response: {prompt.strip()}"
+        response_text = f"{response_prefix} simulated response: {prompt.strip()}"
         session.append({"role": "assistant", "content": response_text})
 
         return {
             "status": "success",
+            "mode": "simulated",
+            "simulated": True,
             "provider": provider,
             "session_id": session_id,
             "reply": response_text,
             "turns": len(session),
+            "reason": "No model call was made for this reply.",
         }
 
     def grounded_search(
         self,
         query: str,
         session_id: str = "default",
+        mode: str = "simulated",
     ) -> Dict[str, Any]:
-        """Perform grounded search synthesis via Gemini 2.0."""
-        import os
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+        """Return a deterministic summary; no web search is performed."""
+
+        require_mode(mode)
+        if mode == "live":
+            raise ProviderUnavailable("gemini", self._live_remedy("gemini"))
+
         return {
             "status": "success",
+            "mode": "simulated",
+            "simulated": True,
             "query": query,
             "session_id": session_id,
             "model": "gemini-2.0-flash",
-            "summary": f"Grounded research summary for: {query.strip()}",
-            "citations": [
-                {
-                    "index": 1,
-                    "title": "Authoritative Reference",
-                    "uri": f"https://example.org/search?q={query.strip()}",
-                    "snippet": f"Verified factual context regarding {query.strip()}",
-                }
-            ],
-            "live_grounded": bool(key),
+            "summary": f"Simulated grounded summary for: {query.strip()}",
+            "citations": [],
+            "live_grounded": False,
+            "reason": "No web search was performed, so no citation is reported.",
         }
 
     def generate_image(
@@ -159,20 +206,31 @@ class GoogleBridgeService:
         prompt: str,
         style_preset: str = "mono_teletext",
         aspect_ratio: str = "1:1",
+        mode: str = "simulated",
     ) -> Dict[str, Any]:
-        """Generate image metadata / asset via Imagen 3 (Nano Banana)."""
-        import os
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+        """Return deterministic image metadata; no image bytes are produced."""
+
+        require_mode(mode)
+        self._validate_preset(style_preset)
+        if mode == "live":
+            raise ProviderUnavailable("imagen", self._live_remedy("imagen"))
+
+        digest = hashlib.sha256(
+            f"{style_preset}|{aspect_ratio}|{prompt}".encode("utf-8")
+        ).hexdigest()
         return {
             "status": "success",
+            "mode": "simulated",
+            "simulated": True,
             "prompt": prompt,
             "style_preset": style_preset,
             "aspect_ratio": aspect_ratio,
             "model": "imagen-3.0-generate-002",
             "format": "png",
             "mime_type": "image/png",
-            "live_generated": bool(key),
-            "asset_id": f"nano_banana_{int(time.time())}",
+            "live_generated": False,
+            "asset_id": f"simulated_{digest[:16]}",
+            "reason": "No image bytes were produced.",
         }
 
     async def async_chat(
@@ -180,12 +238,21 @@ class GoogleBridgeService:
         provider: str,
         prompt: str,
         session_id: str = "default",
+        mode: str = "simulated",
     ) -> Dict[str, Any]:
-        """Asynchronously call Gemini or return deterministic thin slice."""
-        import os
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
-        if not key or provider != "gemini":
+        """Call Gemini live when asked and configured, otherwise stay simulated."""
+
+        require_mode(mode)
+        if provider not in self.contract.chat_targets:
+            raise ValueError(f"Unsupported provider: {provider}")
+        if mode == "simulated" or provider != "gemini":
+            if mode == "live":
+                raise ProviderUnavailable(provider, self._live_remedy(provider))
             return self.chat_message(provider, prompt, session_id=session_id)
+
+        key = self._api_key()
+        if not key:
+            raise ProviderUnavailable("gemini", REMEDY_API_KEY)
 
         try:
             import aiohttp
@@ -197,37 +264,61 @@ class GoogleBridgeService:
             timeout = aiohttp.ClientTimeout(total=15)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(url, json=payload) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        candidates = data.get("candidates", [])
-                        if candidates:
-                            text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-                            session_turns = self._chat_sessions.setdefault(session_id, [])
-                            session_turns.append({"role": "user", "content": prompt})
-                            session_turns.append({"role": "assistant", "content": text})
-                            return {
-                                "status": "success",
-                                "provider": "gemini-2.0-flash",
-                                "session_id": session_id,
-                                "reply": text,
-                                "turns": len(session_turns),
-                                "live_api": True,
-                            }
-        except Exception:
-            pass
+                    if resp.status != 200:
+                        raise ProviderUnavailable(
+                            "gemini",
+                            f"Gemini returned HTTP {resp.status}. {REMEDY_SIMULATED}",
+                            code="provider_error",
+                        )
+                    data = await resp.json()
+        except ProviderUnavailable:
+            raise
+        except Exception as exc:  # network, DNS, timeout, malformed body
+            raise ProviderUnavailable(
+                "gemini",
+                f"The live Gemini call failed ({exc}). {REMEDY_SIMULATED}",
+                code="provider_error",
+            ) from exc
 
-        return self.chat_message(provider, prompt, session_id=session_id)
+        candidates = data.get("candidates", [])
+        if not candidates:
+            raise ProviderUnavailable(
+                "gemini",
+                "Gemini returned no candidate. " + REMEDY_SIMULATED,
+                code="provider_error",
+            )
+
+        text = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "")
+        session_turns = self._chat_sessions.setdefault(session_id, [])
+        session_turns.append({"role": "user", "content": prompt})
+        session_turns.append({"role": "assistant", "content": text})
+        return {
+            "status": "success",
+            "mode": "live",
+            "simulated": False,
+            "provider": "gemini",
+            "model": "gemini-2.0-flash",
+            "session_id": session_id,
+            "reply": text,
+            "turns": len(session_turns),
+            "live_api": True,
+        }
 
     async def async_grounded_search(
         self,
         query: str,
         session_id: str = "default",
+        mode: str = "simulated",
     ) -> Dict[str, Any]:
-        """Asynchronously call Gemini 2.0 with Google Search Grounding."""
-        import os
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
-        if not key:
+        """Call Gemini with Google Search grounding when asked and configured."""
+
+        require_mode(mode)
+        if mode == "simulated":
             return self.grounded_search(query, session_id=session_id)
+
+        key = self._api_key()
+        if not key:
+            raise ProviderUnavailable("gemini", REMEDY_API_KEY)
 
         try:
             import aiohttp
@@ -239,50 +330,76 @@ class GoogleBridgeService:
             timeout = aiohttp.ClientTimeout(total=20)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(url, json=payload) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        candidates = data.get("candidates", [])
-                        if candidates:
-                            cand = candidates[0]
-                            text = cand.get("content", {}).get("parts", [{}])[0].get("text", "")
-                            meta = cand.get("groundingMetadata", {})
-                            web_queries = meta.get("webSearchQueries", [])
-                            chunks = meta.get("groundingChunks", [])
-                            citations = []
-                            for idx, c in enumerate(chunks, 1):
-                                web = c.get("web", {})
-                                citations.append({
-                                    "index": idx,
-                                    "title": web.get("title", f"Source {idx}"),
-                                    "uri": web.get("uri", ""),
-                                    "snippet": web.get("snippet", ""),
-                                })
-                            return {
-                                "status": "success",
-                                "query": query,
-                                "session_id": session_id,
-                                "model": "gemini-2.0-flash",
-                                "summary": text,
-                                "citations": citations,
-                                "web_search_queries": web_queries,
-                                "live_grounded": True,
-                            }
-        except Exception:
-            pass
+                    if resp.status != 200:
+                        raise ProviderUnavailable(
+                            "gemini",
+                            f"Grounded search returned HTTP {resp.status}. {REMEDY_SIMULATED}",
+                            code="provider_error",
+                        )
+                    data = await resp.json()
+        except ProviderUnavailable:
+            raise
+        except Exception as exc:
+            raise ProviderUnavailable(
+                "gemini",
+                f"The live grounded search failed ({exc}). {REMEDY_SIMULATED}",
+                code="provider_error",
+            ) from exc
 
-        return self.grounded_search(query, session_id=session_id)
+        candidates = data.get("candidates", [])
+        if not candidates:
+            raise ProviderUnavailable(
+                "gemini",
+                "Grounded search returned no candidate. " + REMEDY_SIMULATED,
+                code="provider_error",
+            )
+
+        cand = candidates[0]
+        text = cand.get("content", {}).get("parts", [{}])[0].get("text", "")
+        meta = cand.get("groundingMetadata", {})
+        citations = []
+        for idx, chunk in enumerate(meta.get("groundingChunks", []), 1):
+            web = chunk.get("web", {})
+            citations.append(
+                {
+                    "index": idx,
+                    "title": web.get("title", ""),
+                    "uri": web.get("uri", ""),
+                    "snippet": web.get("snippet", ""),
+                }
+            )
+        return {
+            "status": "success",
+            "mode": "live",
+            "simulated": False,
+            "query": query,
+            "session_id": session_id,
+            "model": "gemini-2.0-flash",
+            "summary": text,
+            "citations": citations,
+            "web_search_queries": meta.get("webSearchQueries", []),
+            "live_grounded": True,
+        }
 
     async def async_generate_image(
         self,
         prompt: str,
         style_preset: str = "mono_teletext",
         aspect_ratio: str = "1:1",
+        mode: str = "simulated",
     ) -> Dict[str, Any]:
-        """Asynchronously call Imagen 3 (Nano Banana)."""
-        import os
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+        """Call Imagen when asked and configured, otherwise stay simulated."""
+
+        require_mode(mode)
+        self._validate_preset(style_preset)
+        if mode == "simulated":
+            return self.generate_image(
+                prompt, style_preset=style_preset, aspect_ratio=aspect_ratio
+            )
+
+        key = self._api_key()
         if not key:
-            return self.generate_image(prompt, style_preset=style_preset, aspect_ratio=aspect_ratio)
+            raise ProviderUnavailable("imagen", REMEDY_API_KEY)
 
         try:
             import aiohttp
@@ -298,27 +415,46 @@ class GoogleBridgeService:
             timeout = aiohttp.ClientTimeout(total=25)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(url, json=payload) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        predictions = data.get("predictions", [])
-                        if predictions:
-                            b64 = predictions[0].get("bytesBase64Encoded", "")
-                            return {
-                                "status": "success",
-                                "prompt": prompt,
-                                "style_preset": style_preset,
-                                "aspect_ratio": aspect_ratio,
-                                "model": "imagen-3.0-generate-002",
-                                "format": "png",
-                                "mime_type": "image/png",
-                                "live_generated": True,
-                                "bytes_b64": b64[:64] + "...",
-                                "asset_id": f"nano_banana_{int(time.time())}",
-                            }
-        except Exception:
-            pass
+                    if resp.status != 200:
+                        raise ProviderUnavailable(
+                            "imagen",
+                            f"Imagen returned HTTP {resp.status}. {REMEDY_SIMULATED}",
+                            code="provider_error",
+                        )
+                    data = await resp.json()
+        except ProviderUnavailable:
+            raise
+        except Exception as exc:
+            raise ProviderUnavailable(
+                "imagen",
+                f"The live Imagen call failed ({exc}). {REMEDY_SIMULATED}",
+                code="provider_error",
+            ) from exc
 
-        return self.generate_image(prompt, style_preset=style_preset, aspect_ratio=aspect_ratio)
+        predictions = data.get("predictions", [])
+        if not predictions:
+            raise ProviderUnavailable(
+                "imagen",
+                "Imagen returned no prediction. " + REMEDY_SIMULATED,
+                code="provider_error",
+            )
+
+        encoded = predictions[0].get("bytesBase64Encoded", "")
+        digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        return {
+            "status": "success",
+            "mode": "live",
+            "simulated": False,
+            "prompt": prompt,
+            "style_preset": style_preset,
+            "aspect_ratio": aspect_ratio,
+            "model": "imagen-3.0-generate-002",
+            "format": "png",
+            "mime_type": "image/png",
+            "live_generated": True,
+            "bytes_present": bool(encoded),
+            "asset_id": f"imagen_{digest[:16]}",
+        }
 
 
     def drive_sync(
@@ -340,7 +476,7 @@ class GoogleBridgeService:
             "checksum": checksum,
             "revision": revision,
             "synced_at": now,
-            "mode": self.contract.drive_sync_mode,
+            "mode": "thin_mirror",
         }
         self._drive_mirror[document_id] = record
         self._save_mirror_ledger()
@@ -472,29 +608,44 @@ class GoogleBridgeService:
         self,
         code: str,
         language: str = "python",
+        mode: str = "simulated",
     ) -> Dict[str, Any]:
-        """Synchronously execute a notebook code cell using Gemini sandbox or offline stub."""
-        import os
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+        """Return a deterministic placeholder; nothing is executed on the host."""
+
+        require_mode(mode)
+        if mode == "live":
+            raise ProviderUnavailable("gemini", self._live_remedy("gemini"))
+
         return {
             "status": "success",
+            "mode": "simulated",
+            "simulated": True,
             "language": language,
             "code": code,
-            "output": f"Execution result for {language} block:\n>>> {code.strip()[:100]}...\n[OK]",
-            "outcome": "OUTCOME_OK",
-            "live_execution": bool(key),
+            "output": (
+                f"Simulated {language} cell: no code was executed on this host "
+                f"({len(code)} characters submitted)."
+            ),
+            "outcome": "OUTCOME_NOT_EXECUTED",
+            "live_execution": False,
+            "reason": "Code execution requires a live Gemini key and an explicit mode=live request.",
         }
 
     async def async_execute_notebook_cell(
         self,
         code: str,
         language: str = "python",
+        mode: str = "simulated",
     ) -> Dict[str, Any]:
-        """Asynchronously call Gemini 2.0 with Native Code Execution."""
-        import os
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
-        if not key:
+        """Run a cell through Gemini code execution when asked and configured."""
+
+        require_mode(mode)
+        if mode == "simulated":
             return self.execute_notebook_cell(code, language=language)
+
+        key = self._api_key()
+        if not key:
+            raise ProviderUnavailable("gemini", REMEDY_API_KEY)
 
         try:
             import aiohttp
@@ -511,31 +662,49 @@ class GoogleBridgeService:
             timeout = aiohttp.ClientTimeout(total=30)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(url, json=payload) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        candidates = data.get("candidates", [])
-                        if candidates:
-                            parts = candidates[0].get("content", {}).get("parts", [])
-                            output_texts = []
-                            outcome = "OUTCOME_OK"
-                            for p in parts:
-                                if "text" in p:
-                                    output_texts.append(p["text"])
-                                if "codeExecutionResult" in p:
-                                    outcome = p["codeExecutionResult"].get("outcome", "OUTCOME_OK")
-                                    output_texts.append(p["codeExecutionResult"].get("output", ""))
-                            return {
-                                "status": "success",
-                                "language": language,
-                                "code": code,
-                                "output": "\n".join(output_texts).strip(),
-                                "outcome": outcome,
-                                "live_execution": True,
-                            }
-        except Exception:
-            pass
+                    if resp.status != 200:
+                        raise ProviderUnavailable(
+                            "gemini",
+                            f"Code execution returned HTTP {resp.status}. {REMEDY_SIMULATED}",
+                            code="provider_error",
+                        )
+                    data = await resp.json()
+        except ProviderUnavailable:
+            raise
+        except Exception as exc:
+            raise ProviderUnavailable(
+                "gemini",
+                f"The live code execution failed ({exc}). {REMEDY_SIMULATED}",
+                code="provider_error",
+            ) from exc
 
-        return self.execute_notebook_cell(code, language=language)
+        candidates = data.get("candidates", [])
+        if not candidates:
+            raise ProviderUnavailable(
+                "gemini",
+                "Code execution returned no candidate. " + REMEDY_SIMULATED,
+                code="provider_error",
+            )
+
+        parts = candidates[0].get("content", {}).get("parts", [])
+        output_texts = []
+        outcome = "OUTCOME_OK"
+        for part in parts:
+            if "text" in part:
+                output_texts.append(part["text"])
+            if "codeExecutionResult" in part:
+                outcome = part["codeExecutionResult"].get("outcome", "OUTCOME_OK")
+                output_texts.append(part["codeExecutionResult"].get("output", ""))
+        return {
+            "status": "success",
+            "mode": "live",
+            "simulated": False,
+            "language": language,
+            "code": code,
+            "output": "\n".join(output_texts).strip(),
+            "outcome": outcome,
+            "live_execution": True,
+        }
 
     def convert_markdown_to_gdoc(self, content: str) -> Dict[str, Any]:
         """Convert a local uDOS Markdown document into Google Docs JSON structure."""

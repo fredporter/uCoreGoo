@@ -8,19 +8,14 @@ from typing import Any, Dict, Tuple
 
 @dataclass(frozen=True)
 class GoogleBridgeContract:
-    """Canonical contract for the Wave G Google bridge."""
+    """Canonical contract for the Google bridge surfaces this package owns."""
 
     capability_key: str = "google_ai_bridge"
-    token_ownership: str = "server_vault_only"
+    token_ownership: str = "ucore_secret_store"
+    delegated_to: str = "uCore Connections"
     oauth_scopes: Tuple[str, ...] = (
         "openid",
         "https://www.googleapis.com/auth/userinfo.email",
-        "https://www.googleapis.com/auth/drive.file",
-    )
-    oauth_required_secrets: Tuple[str, ...] = (
-        "GOOGLE_CLIENT_ID",
-        "GOOGLE_CLIENT_SECRET",
-        "GOOGLE_REFRESH_TOKEN",
     )
     oauth_endpoints: Tuple[str, ...] = (
         "https://accounts.google.com/o/oauth2/v2/auth",
@@ -28,7 +23,6 @@ class GoogleBridgeContract:
     )
     oauth_pkce_required: bool = True
     chat_targets: Tuple[str, ...] = ("gemini", "gems")
-    drive_sync_mode: str = "thin_mirror"
     supported_models: Tuple[str, ...] = (
         "gemini-2.0-flash",
         "gemini-1.5-flash",

@@ -2,16 +2,43 @@
 
 Google Workspace cloud bridge and DreamBeans daily briefing extension for the uDos ecosystem.
 
-## Purpose & Scope
+## Capability inventory
 
-This extension connects the sovereign uCore runtime with personal Google services and daily autonomous planning:
+`GET /api/google/health` and `GET /api/google/contract` carry the inventory: every
+surface declares a `state`, a `reason`, and — when it is not implemented — a
+`remedy`. With no `GEMINI_API_KEY` / `GOOGLE_API_KEY` the model surfaces are
+`simulated` and `health.status` is `degraded`, not `ok`.
 
-- **DreamBeans Daily Briefing:** Synthesizes calendar schedules, unread inbox priorities, and personal goals into actionable morning task beans linked directly into `app.flow`.
-- **Truth in Reporting:** Clearly distinguishes local staging from remote upload status (`locally_recorded` vs `remote_upload: pending/synced`).
-- **Drive & Vault Sync:** Bidirectional document mirror contracts between local `~/Vault` and Google Drive.
-- **Gemini & Gems Integration:** Thin-slice route contracts for Gemini multimodal models and Google Gems.
-- **OAuth Scope Governance:** Explicit local token storage and scope boundaries fail closed when unauthenticated.
+| Surface | State | Evidence |
+|---|---|---|
+| `editor_links` | implemented | builds docs.google.com links locally; no document bytes leave the host |
+| `chat_gemini` | simulated (implemented with a key) | live Gemini call only when a key is present |
+| `chat_gems` | simulated | no public Gems API; `mode=live` is refused with a remedy |
+| `grounded_search` | simulated (implemented with a key) | simulated reply carries `citations: []`, never a fabricated source |
+| `image` | simulated (implemented with a key) | `asset_id` is derived from the prompt hash, not the clock |
+| `notebook` | simulated (implemented with a key) | simulated reply is `outcome: OUTCOME_NOT_EXECUTED` |
+| `dreambeans` | implemented (snapshot-driven) | deterministic synthesis over a supplied Calendar/Gmail snapshot |
+| `drive` | unavailable | no Drive transfer; see “Drive and Vault” |
 
+## Modes and provider errors
+
+`chat`, `grounded-search`, `image/generate` and `code/execute` take a `mode` field
+that defaults to `simulated`. A `mode: "live"` request without a provider key, or
+for a provider with no live path (Gems), returns **409**:
+
+```json
+{"status": "unavailable", "code": "provider_unconfigured", "provider": "gemini",
+ "remedy": "Provide GEMINI_API_KEY …", "message": "…"}
+```
+
+Malformed requests — an unknown provider, an undefined `mode`, or an image preset
+outside `image_presets` — return **400** `{"code": "invalid_request"}`, where the
+unknown provider previously produced an uncaught `ValueError` and HTTP 500.
+`POST /api/google/oauth/readiness` refuses any body carrying credentials with
+**400** `{"code": "secrets_not_accepted"}` and answers `{"status": "delegated"}`
+otherwise.
+
+## Google editors
 ## Repository Structure
 
 ```text

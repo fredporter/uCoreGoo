@@ -16,35 +16,33 @@ class TestGoogleBridge(unittest.TestCase):
     def test_contract_and_health(self):
         contract = default_google_contract()
         self.assertEqual(contract.capability_key, "google_ai_bridge")
-        self.assertEqual(contract.token_ownership, "server_vault_only")
+        self.assertEqual(contract.token_ownership, "ucore_secret_store")
+        self.assertEqual(contract.delegated_to, "uCore Connections")
         self.assertIn("gemini", contract.chat_targets)
+        self.assertNotIn("https://www.googleapis.com/auth/drive.file", contract.oauth_scopes)
 
         routes = GoogleBridgeRoutes(GoogleBridgeService(contract))
-        self.assertEqual(routes.health()["status"], "ok")
+        health = routes.health()
+        self.assertEqual(health["status"], "degraded")
+        self.assertIn(health["capabilities"]["chat_gemini"]["state"], ("simulated", "implemented"))
         self.assertEqual(routes.get_contract()["contract"]["capability_key"], "google_ai_bridge")
-        self.assertFalse(routes.health()["oauth_ready"])
+        self.assertFalse(health["oauth_ready"])
 
-    def test_oauth_readiness(self):
+    def test_oauth_readiness_is_delegated_to_ucore(self):
         routes = GoogleBridgeRoutes(GoogleBridgeService())
 
-        blocked = routes.oauth_readiness({"GOOGLE_CLIENT_ID": "x"})
-        self.assertEqual(blocked["status"], "blocked")
-        self.assertIn("GOOGLE_CLIENT_SECRET", blocked["missing_secrets"])
-
-        ready = routes.oauth_readiness(
-            {
-                "GOOGLE_CLIENT_ID": "x",
-                "GOOGLE_CLIENT_SECRET": "y",
-                "GOOGLE_REFRESH_TOKEN": "z",
-            }
-        )
-        self.assertEqual(ready["status"], "success")
-        self.assertTrue(ready["ready"])
-        self.assertEqual(ready["token_ownership"], "server_vault_only")
+        readiness = routes.oauth_readiness()
+        self.assertEqual(readiness["status"], "delegated")
+        self.assertFalse(readiness["ready"])
+        self.assertEqual(readiness["delegated_to"], "uCore Connections")
+        self.assertTrue(readiness["remedy"])
 
         oauth_contract = routes.oauth_contract()
         self.assertTrue(oauth_contract["pkce_required"])
         self.assertIn("https://oauth2.googleapis.com/token", oauth_contract["oauth_endpoints"])
+        self.assertNotIn(
+            "https://www.googleapis.com/auth/drive.file", oauth_contract["oauth_scopes"]
+        )
 
     def test_chat_and_sync_thin_slice(self):
         routes = GoogleBridgeRoutes(GoogleBridgeService())
@@ -54,11 +52,14 @@ class TestGoogleBridge(unittest.TestCase):
         sync_two = routes.sync_drive("doc-1", "second", vault_path="vault://docs/doc-1.md")
 
         self.assertEqual(chat_one["status"], "success")
+        self.assertTrue(chat_one["simulated"])
+        self.assertEqual(chat_one["mode"], "simulated")
         self.assertEqual(chat_one["provider"], "gemini")
         self.assertEqual(chat_one["session_id"], "s1")
         self.assertEqual(chat_one["turns"], 2)
 
         self.assertEqual(chat_two["status"], "success")
+        self.assertTrue(chat_two["simulated"])
         self.assertEqual(chat_two["provider"], "gems")
         self.assertEqual(chat_two["session_id"], "s1")
         self.assertEqual(chat_two["turns"], 4)
@@ -92,19 +93,25 @@ class TestGoogleBridge(unittest.TestCase):
         self.assertTrue(api_ready["ready"])
         self.assertEqual(api_ready["key_source"], "provided")
 
-        # Test Grounded Search
+        # Test Grounded Search: simulated payload, no fabricated citation
         search_res = routes.grounded_search("WebAssembly in Rust", session_id="s_grounded")
         self.assertEqual(search_res["status"], "success")
+        self.assertTrue(search_res["simulated"])
         self.assertEqual(search_res["model"], "gemini-2.0-flash")
-        self.assertGreater(len(search_res["citations"]), 0)
+        self.assertEqual(search_res["citations"], [])
         self.assertIn("WebAssembly", search_res["summary"])
 
         # Test Image Generation (Nano Banana / Imagen 3)
         img_res = routes.generate_image("A retro teletext city", style_preset="mono_teletext")
         self.assertEqual(img_res["status"], "success")
+        self.assertTrue(img_res["simulated"])
         self.assertEqual(img_res["model"], "imagen-3.0-generate-002")
         self.assertEqual(img_res["style_preset"], "mono_teletext")
-        self.assertIn("nano_banana", img_res["asset_id"])
+        self.assertTrue(img_res["asset_id"].startswith("simulated_"))
+        self.assertEqual(
+            img_res["asset_id"],
+            routes.generate_image("A retro teletext city", style_preset="mono_teletext")["asset_id"],
+        )
 
     def test_vault_scan_and_sync(self):
         import tempfile
@@ -142,9 +149,11 @@ class TestGoogleBridge(unittest.TestCase):
         routes = GoogleBridgeRoutes(GoogleBridgeService())
         res = routes.execute_code("print(1 + 1)", language="python")
         self.assertEqual(res["status"], "success")
+        self.assertTrue(res["simulated"])
         self.assertEqual(res["language"], "python")
-        self.assertEqual(res["outcome"], "OUTCOME_OK")
-        self.assertIn("print(1 + 1)", res["output"])
+        self.assertEqual(res["outcome"], "OUTCOME_NOT_EXECUTED")
+        self.assertFalse(res["live_execution"])
+        self.assertIn("no code was executed", res["output"])
 
     def test_gdoc_markdown_roundtrip(self):
         service = GoogleBridgeService()
