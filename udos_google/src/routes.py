@@ -150,16 +150,24 @@ def get_routes() -> GoogleBridgeRoutes:
 
 
 def _failure(exc: Exception) -> Any:
-    """Map a handler failure onto the documented HTTP status."""
+    """Map a handler failure onto the documented HTTP status.
+
+    Only a ``ValueError`` is a client fault, and only a ``ProviderUnavailable`` is
+    a 409. Anything else is a defect in this package, so it is re-raised and
+    aiohttp answers 500: a server fault must never be dressed up as
+    ``invalid_request`` and blamed on the caller.
+    """
 
     from aiohttp import web
 
     if isinstance(exc, ProviderUnavailable):
         return web.json_response(exc.as_dict(), status=409)
-    return web.json_response(
-        {"status": "error", "code": "invalid_request", "message": str(exc)},
-        status=400,
-    )
+    if isinstance(exc, ValueError):
+        return web.json_response(
+            {"status": "error", "code": "invalid_request", "message": str(exc)},
+            status=400,
+        )
+    raise exc
 
 
 async def _json_body(request: Any) -> tuple[Dict[str, Any] | None, Any]:

@@ -33,10 +33,64 @@ def canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
-def snapshot_digest(snapshot: Dict[str, Any]) -> str:
-    """Return the digest a uFlow receipt can quote for this snapshot."""
+def _canonical_snapshot(snapshot: Dict[str, Any]) -> Any:
+    """Return the snapshot with every order-insensitive list sorted.
 
-    return "sha256:" + hashlib.sha256(canonical(snapshot).encode("utf-8")).hexdigest()
+    Accounts are ordered by ``(provider, account, kind)`` and records by their
+    canonical JSON, with the canonical form of the whole entry as a tie-breaker so
+    the ordering is total. uCore may deliver the same Calendar and Mail records in
+    a different order on a retry; that is the same snapshot, so it must produce
+    the same receipt digest.
+    """
+
+    if not isinstance(snapshot, dict):
+        return snapshot
+
+    normalised: Dict[str, Any] = dict(snapshot)
+
+    raw_accounts = snapshot.get("accounts")
+    if isinstance(raw_accounts, list):
+        accounts: List[Any] = []
+        for entry in raw_accounts:
+            if not isinstance(entry, dict):
+                accounts.append(entry)
+                continue
+            ordered = dict(entry)
+            records = entry.get("records")
+            if isinstance(records, list):
+                ordered["records"] = sorted(records, key=canonical)
+            accounts.append(ordered)
+        normalised["accounts"] = sorted(accounts, key=_account_key)
+
+    goals = snapshot.get("goals")
+    if isinstance(goals, list):
+        normalised["goals"] = sorted(goals, key=canonical)
+
+    return normalised
+
+
+def _account_key(entry: Any) -> Tuple[str, str, str, str]:
+    """Return the sort key that makes one snapshot account order-insensitive."""
+
+    if not isinstance(entry, dict):
+        return ("", "", "", canonical(entry))
+    return (
+        str(entry.get("provider") or ""),
+        str(entry.get("account") or ""),
+        str(entry.get("kind") or ""),
+        canonical(entry),
+    )
+
+
+def snapshot_digest(snapshot: Dict[str, Any]) -> str:
+    """Return the digest a uFlow receipt can quote for this snapshot.
+
+    The digest identifies snapshot *content*, not array order, so a retry that
+    reorders the same records quotes the same digest.
+    """
+
+    payload = canonical(_canonical_snapshot(snapshot))
+    return "sha256:" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def needs_snapshot() -> Dict[str, Any]:

@@ -83,6 +83,42 @@ class TestDreamBeansBriefing(unittest.TestCase):
         self.assertEqual(first["receipt"]["snapshot_digest"], second["receipt"]["snapshot_digest"])
         self.assertEqual(first["receipt"]["snapshot_digest"], snapshot_digest(SNAPSHOT))
 
+    def test_a_reordered_snapshot_yields_the_same_digest_and_briefing(self):
+        reordered = copy.deepcopy(SNAPSHOT)
+        reordered["accounts"].reverse()
+        for entry in reordered["accounts"]:
+            entry["records"].reverse()
+
+        self.assertNotEqual(reordered, SNAPSHOT)  # the order really did change
+        reordered_briefing = build_briefing(reordered)
+        original_briefing = build_briefing(SNAPSHOT)
+
+        self.assertEqual(
+            reordered_briefing["receipt"]["snapshot_digest"],
+            original_briefing["receipt"]["snapshot_digest"],
+        )
+        self.assertEqual(
+            json.dumps(reordered_briefing, sort_keys=True),
+            json.dumps(original_briefing, sort_keys=True),
+        )
+
+    def test_goal_order_does_not_change_the_digest(self):
+        first = copy.deepcopy(SNAPSHOT)
+        first["goals"] = ["Ship the qualification doc", "Review the drive boundary"]
+        second = copy.deepcopy(first)
+        second["goals"] = list(reversed(first["goals"]))
+
+        self.assertEqual(snapshot_digest(first), snapshot_digest(second))
+        self.assertEqual(
+            build_briefing(first)["briefing"], build_briefing(second)["briefing"]
+        )
+
+    def test_different_content_still_changes_the_digest(self):
+        changed = copy.deepcopy(SNAPSHOT)
+        changed["accounts"][0]["records"][0]["title"] = "Retro"
+
+        self.assertNotEqual(snapshot_digest(changed), snapshot_digest(SNAPSHOT))
+
     def test_the_snapshot_date_chooses_the_bucket(self):
         briefing = build_briefing(SNAPSHOT)
 

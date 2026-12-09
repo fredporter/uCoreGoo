@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import unittest
 from tempfile import TemporaryDirectory
@@ -16,7 +17,7 @@ from udos_google.src.capabilities import (
     ProviderUnavailable,
     build_inventory,
 )
-from udos_google.src.routes import GoogleBridgeRoutes
+from udos_google.src.routes import GoogleBridgeRoutes, _failure
 from udos_google.src.service import GoogleBridgeService
 
 NO_CREDENTIALS = {
@@ -141,6 +142,31 @@ class TestProviderUnavailable(CredentialFreeCase):
             service.generate_image("hello", style_preset="not-a-preset")
 
 
+class TestFailureMapping(unittest.TestCase):
+    """A server fault is never reported as a client fault."""
+
+    def test_a_value_error_is_the_only_400(self):
+        response = _failure(ValueError("unknown provider: nope"))
+
+        self.assertEqual(response.status, 400)
+        self.assertEqual(json.loads(response.body)["code"], "invalid_request")
+
+    def test_provider_unavailable_is_409(self):
+        response = _failure(ProviderUnavailable("gemini", "Provide GEMINI_API_KEY"))
+
+        self.assertEqual(response.status, 409)
+        self.assertEqual(json.loads(response.body)["code"], "provider_unconfigured")
+
+    def test_an_unexpected_exception_is_never_mapped_to_400(self):
+        for defect in (
+            RuntimeError("internal fault"),
+            KeyError("missing"),
+            ZeroDivisionError("boom"),
+        ):
+            with self.assertRaises(type(defect)):
+                _failure(defect)
+
+
 class TestHttpErrorContract(unittest.IsolatedAsyncioTestCase):
     """The HTTP contract uCore and uCodePlus consume."""
 
@@ -184,6 +210,25 @@ class TestHttpErrorContract(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status, 400)
         self.assertEqual(body["code"], "invalid_request")
+
+    async def test_an_unexpected_failure_is_500_not_a_client_error(self):
+        from udos_google.src.routes import get_routes
+
+        with self.assertLogs(level="ERROR") as logged:
+            with patch.object(
+                get_routes().service,
+                "async_chat",
+                side_effect=RuntimeError("internal fault"),
+            ):
+                async with self.client.post(
+                    "/api/google/chat", json={"provider": "gemini", "prompt": "hi"}
+                ) as response:
+                    text = await response.text()
+
+        self.assertEqual(response.status, 500)
+        self.assertNotIn("invalid_request", text)
+        # The failure is reported as a server fault, not silently swallowed.
+        self.assertTrue(any("internal fault" in entry for entry in logged.output))
 
     async def test_live_search_and_image_without_a_key_are_409(self):
         for path, payload in (

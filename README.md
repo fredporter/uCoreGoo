@@ -78,6 +78,10 @@ network, no database and no task writes.
   account is folded into one item with `duplicates: n`.
 - Ordering is deterministic, so the same snapshot twice is byte-identical
   (retry-safe).
+- `snapshot_digest` identifies snapshot *content*, not array order: reversing
+  `accounts`, the `records` inside an account, or `goals` quotes the same digest
+  and returns a byte-identical briefing, while any changed field changes it. No
+  uFlow consumer reads the digest yet, so this changes nothing on disk.
 - `local_state: "not_persisted"`, `remote_state: "not_applicable"` — no state
   claims `pending` or `synced`.
 - `receipt: {schema: "dreambeans.briefing/1", snapshot_digest, item_count, profile}`
