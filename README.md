@@ -18,7 +18,7 @@ surface declares a `state`, a `reason`, and — when it is not implemented — a
 | `image` | simulated (implemented with a key) | `asset_id` is derived from the prompt hash, not the clock |
 | `notebook` | simulated (implemented with a key) | simulated reply is `outcome: OUTCOME_NOT_EXECUTED` |
 | `dreambeans` | implemented (snapshot-driven) | deterministic synthesis over a supplied Calendar/Gmail snapshot |
-| `drive` | unavailable | no Drive transfer; see “Drive and Vault” |
+| `drive` | implemented (local records only) | account-scoped record store, read-only preview, `remote_state: not_attempted` |
 
 ## Modes and provider errors
 
@@ -38,7 +38,36 @@ unknown provider previously produced an uncaught `ValueError` and HTTP 500.
 **400** `{"code": "secrets_not_accepted"}` and answers `{"status": "delegated"}`
 otherwise.
 
-## Google editors
+## DreamBeans briefing
+
+`GET /api/google/dreambeans/briefing` performs no read of Gmail, Calendar or the
+vault. It answers `{"status": "needs_snapshot"}` with an empty briefing and a
+remedy. `POST /api/google/dreambeans/briefing` accepts the snapshot uCore
+already owns:
+
+```json
+{"date": "2026-12-09", "timezone": "Europe/London", "profile": "work",
+ "accounts": [{"provider": "google", "account": "work@example.com",
+               "kind": "calendar", "records": [{"remote_id": "evt-1",
+               "title": "Standup", "start": "09:00", "date": "2026-12-09"}]}],
+ "goals": ["Ship the qualification doc"]}
+```
+
+Synthesis is a pure function (`udos_google/src/dreambeans.py`): no filesystem, no
+network, no database and no task writes.
+
+- Items carry `provenance: {provider, account, kind, remote_id}`; the same
+  `remote_id` in two accounts stays two items, while a duplicate inside one
+  account is folded into one item with `duplicates: n`.
+- Ordering is deterministic, so the same snapshot twice produces byte-identical
+  output (retry-safe).
+- `local_state: "not_persisted"` and `remote_state: "not_applicable"` replace the
+  old `locally_recorded` / `remote_upload` vocabulary, and no state claims
+  `synced`.
+- `receipt: {schema: "dreambeans.briefing/1", snapshot_digest, item_count, profile}`
+  is metadata for a uFlow receipt. This package creates no uFlow task and writes
+  no `YYYY-MM-DD.yaml` bean file.
+
 ## Repository Structure
 
 ```text
@@ -80,6 +109,27 @@ uCore owns the enable/disable decision. Its registry currently records that
 decision without consulting `extension_state.json`; that gap is uCore's, and
 this package deliberately does not re-implement the flag
 (see `docs/QUALIFICATION_2026-12-09.md`).
+
+## Drive and Vault
+
+Drive/Vault *transfer* is not implemented here and no advertised OAuth scope
+covers Drive. What remains is a local record store under
+`$UDOS_HOME/google/drive_records.json`:
+
+| Route | Effect |
+|---|---|
+| `POST /api/google/drive/preview` | read-only comparison of one account's vault collection (`new` / `changed` / `unchanged`) |
+| `POST /api/google/drive/record` | records local content for one explicit account; never uploads |
+| `GET /api/google/drive/status` | read-only view of the recorded documents |
+
+- Records are keyed by `(account, document_id)`, so two accounts never share a
+  revision.
+- `revision` only moves when the checksum changes, so a retry is a no-op.
+- `local_state` is always `recorded` and `remote_state` is always
+  `not_attempted` — never `pending`, never `synced`.
+- An omitted `account` is a 400; the default preview root is `~/Documents/Vault`.
+- `drive_disconnect` is a no-op: uCore Connections owns the credential, so this
+  package has nothing to revoke and touches no credential store.
 
 ## Google editors
 

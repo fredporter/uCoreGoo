@@ -111,39 +111,28 @@ class GoogleBridgeRoutes:
 
         return self.service.dreambean_briefing(snapshot, date=date)
 
-    def sync_drive(
+    def drive_preview(self, account: str, vault_path: str | None = None) -> Dict[str, Any]:
+        """Handle POST /api/google/drive/preview — read-only."""
+
+        return self.service.drive_preview(account, vault_path)
+
+    def drive_record(
         self,
+        account: str,
         document_id: str,
         content: str,
         vault_path: str | None = None,
     ) -> Dict[str, Any]:
-        """Handle POST /api/google/drive/sync."""
+        """Handle POST /api/google/drive/record — local record only."""
 
-        return self.service.drive_sync(document_id, content, vault_path=vault_path)
+        return self.service.drive_record(
+            account, document_id, content, vault_path=vault_path
+        )
 
-    def scan_vault(self, vault_path: str | None = None) -> Dict[str, Any]:
-        """Handle POST /api/google/drive/scan."""
+    def drive_status(self, account: str | None = None) -> Dict[str, Any]:
+        """Handle GET /api/google/drive/status — read-only."""
 
-        return self.service.sync_vault_directory(vault_path)
-
-    def get_drive_record(self, document_id: str) -> Dict[str, Any]:
-        """Handle GET /api/google/drive/sync/{id}."""
-
-        record = self.service.get_drive_record(document_id)
-        if record is None:
-            return {"status": "missing", "document_id": document_id}
-        return {"status": "success", "record": record}
-
-    def list_drive_records(self) -> Dict[str, Any]:
-        """Handle GET /api/google/drive/sync."""
-
-        records = self.service.list_drive_records()
-        return {"status": "success", "count": len(records), "records": records}
-
-    def get_vault_status(self, vault_path: str | None = None) -> Dict[str, Any]:
-        """Handle GET /api/google/drive/status."""
-
-        return self.service.get_vault_sync_status(vault_path)
+        return self.service.drive_status(account)
 
 
 # ── Global default instance and aiohttp registration ────────────────
@@ -334,56 +323,51 @@ async def handle_google_code_execute(request: Any) -> Any:
     return web.json_response(res)
 
 
-async def handle_google_drive_sync(request: Any) -> Any:
-    """POST /api/google/drive/sync."""
+async def handle_google_drive_preview(request: Any) -> Any:
+    """POST /api/google/drive/preview — read-only collection preview."""
 
     from aiohttp import web
 
     body, error = await _json_body(request)
     if error is not None:
         return error
-    return web.json_response(
-        get_routes().sync_drive(
+    try:
+        res = get_routes().drive_preview(body.get("account", ""), body.get("vault_path"))
+    except ValueError as exc:
+        return _failure(exc)
+    return web.json_response(res)
+
+
+async def handle_google_drive_record(request: Any) -> Any:
+    """POST /api/google/drive/record — local record; no Drive transfer."""
+
+    from aiohttp import web
+
+    body, error = await _json_body(request)
+    if error is not None:
+        return error
+    try:
+        res = get_routes().drive_record(
+            body.get("account", ""),
             body.get("document_id", ""),
             body.get("content", ""),
             vault_path=body.get("vault_path"),
         )
-    )
-
-
-async def handle_google_drive_list(_request: Any) -> Any:
-    """GET /api/google/drive/sync."""
-
-    from aiohttp import web
-
-    return web.json_response(get_routes().list_drive_records())
-
-
-async def handle_google_drive_get(request: Any) -> Any:
-    """GET /api/google/drive/sync/{id}."""
-
-    from aiohttp import web
-
-    return web.json_response(get_routes().get_drive_record(request.match_info.get("id", "")))
-
-
-async def handle_google_drive_scan(request: Any) -> Any:
-    """POST /api/google/drive/scan."""
-
-    from aiohttp import web
-
-    body, error = await _json_body(request)
-    if error is not None:
-        return error
-    return web.json_response(get_routes().scan_vault(body.get("vault_path")))
+    except ValueError as exc:
+        return _failure(exc)
+    return web.json_response(res)
 
 
 async def handle_google_drive_status(request: Any) -> Any:
-    """GET /api/google/drive/status."""
+    """GET /api/google/drive/status — read-only."""
 
     from aiohttp import web
 
-    return web.json_response(get_routes().get_vault_status(request.query.get("vault_path")))
+    try:
+        res = get_routes().drive_status(request.query.get("account"))
+    except ValueError as exc:
+        return _failure(exc)
+    return web.json_response(res)
 
 
 async def handle_dreambeans_briefing(_request: Any) -> Any:
@@ -426,3 +410,6 @@ def register_routes(app: Any) -> None:
     app.router.add_post("/api/google/code/execute", handle_google_code_execute)
     app.router.add_get("/api/google/dreambeans/briefing", handle_dreambeans_briefing)
     app.router.add_post("/api/google/dreambeans/briefing", handle_dreambeans_briefing_post)
+    app.router.add_post("/api/google/drive/preview", handle_google_drive_preview)
+    app.router.add_post("/api/google/drive/record", handle_google_drive_record)
+    app.router.add_get("/api/google/drive/status", handle_google_drive_status)

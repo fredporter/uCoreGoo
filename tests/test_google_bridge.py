@@ -44,12 +44,10 @@ class TestGoogleBridge(unittest.TestCase):
             "https://www.googleapis.com/auth/drive.file", oauth_contract["oauth_scopes"]
         )
 
-    def test_chat_and_sync_thin_slice(self):
+    def test_chat_thin_slice(self):
         routes = GoogleBridgeRoutes(GoogleBridgeService())
         chat_one = routes.chat("gemini", "hello", session_id="s1")
         chat_two = routes.chat("gems", "next", session_id="s1")
-        sync_one = routes.sync_drive("doc-1", "first", vault_path="vault://docs/doc-1.md")
-        sync_two = routes.sync_drive("doc-1", "second", vault_path="vault://docs/doc-1.md")
 
         self.assertEqual(chat_one["status"], "success")
         self.assertTrue(chat_one["simulated"])
@@ -63,27 +61,6 @@ class TestGoogleBridge(unittest.TestCase):
         self.assertEqual(chat_two["provider"], "gems")
         self.assertEqual(chat_two["session_id"], "s1")
         self.assertEqual(chat_two["turns"], 4)
-
-        self.assertEqual(sync_one["status"], "locally_recorded")
-        self.assertEqual(sync_one["remote_upload"], "pending")
-        self.assertEqual(sync_one["record"]["mode"], "thin_mirror")
-        self.assertEqual(sync_one["record"]["revision"], 1)
-
-        self.assertEqual(sync_two["status"], "locally_recorded")
-        self.assertEqual(sync_two["remote_upload"], "pending")
-        self.assertEqual(sync_two["record"]["revision"], 2)
-        self.assertNotEqual(sync_one["record"]["checksum"], sync_two["record"]["checksum"])
-
-        listed = routes.list_drive_records()
-        self.assertEqual(listed["status"], "success")
-        self.assertEqual(listed["count"], 1)
-
-        fetched = routes.get_drive_record("doc-1")
-        self.assertEqual(fetched["status"], "success")
-        self.assertEqual(fetched["record"]["revision"], 2)
-
-        missing = routes.get_drive_record("missing")
-        self.assertEqual(missing["status"], "missing")
 
     def test_api_key_and_advanced_routes(self):
         routes = GoogleBridgeRoutes(GoogleBridgeService())
@@ -112,38 +89,6 @@ class TestGoogleBridge(unittest.TestCase):
             img_res["asset_id"],
             routes.generate_image("A retro teletext city", style_preset="mono_teletext")["asset_id"],
         )
-
-    def test_vault_scan_and_sync(self):
-        import tempfile
-        import os
-        routes = GoogleBridgeRoutes(GoogleBridgeService())
-
-        with tempfile.TemporaryDirectory() as tmp_vault:
-            # Create sample files (.md and .yaml)
-            doc1 = os.path.join(tmp_vault, "note1.md")
-            with open(doc1, "w") as f:
-                f.write("# Hello World\nTesting local vault mirror.")
-            doc2 = os.path.join(tmp_vault, "config.yaml")
-            with open(doc2, "w") as f:
-                f.write("theme: mono\nmode: teletext")
-
-            scan_res = routes.scan_vault(tmp_vault)
-            self.assertEqual(scan_res["status"], "success")
-            self.assertEqual(scan_res["scanned"], 2)
-            self.assertEqual(scan_res["updated"], 2)
-
-            # Check that ledger contains them
-            records = routes.list_drive_records()["records"]
-            paths = [r["vault_path"] for r in records]
-            self.assertIn("vault://note1.md", paths)
-            self.assertIn("vault://config.yaml", paths)
-
-            # Test vault sync status
-            status_res = routes.get_vault_status(tmp_vault)
-            self.assertEqual(status_res["status"], "success")
-            self.assertEqual(status_res["mirrored_count"], 2)
-            self.assertEqual(status_res["modified_count"], 0)
-            self.assertEqual(status_res["unmirrored_count"], 0)
 
     def test_notebook_code_execution(self):
         routes = GoogleBridgeRoutes(GoogleBridgeService())
@@ -193,9 +138,17 @@ class TestGoogleBridge(unittest.TestCase):
         self.assertIn("/api/google/grounded-search", registered_paths)
         self.assertIn("/api/google/image/generate", registered_paths)
         self.assertIn("/api/google/code/execute", registered_paths)
-        # The runtime no longer exchanges file data with Drive. Editors are
-        # opened through a browser link, so the transfer routes stay absent.
-        self.assertFalse(any(path.startswith("/api/google/drive") for path in registered_paths))
+        # Drive/Vault transfer is not implemented. Only the local record
+        # boundary is exposed, and nothing under /api/google/drive may sync.
+        drive_routes = {path for path in registered_paths if path.startswith("/api/google/drive")}
+        self.assertEqual(
+            drive_routes,
+            {
+                "/api/google/drive/preview",
+                "/api/google/drive/record",
+                "/api/google/drive/status",
+            },
+        )
         self.assertIn("google_office_open", app)
 
 

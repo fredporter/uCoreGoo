@@ -125,9 +125,9 @@ def build_inventory(*, api_key_ready: bool) -> Dict[str, Dict[str, Any]]:
         ),
         SurfaceCapability(
             "drive",
-            UNAVAILABLE,
-            "Remote Drive transfer is not implemented; only an unregistered local ledger exists.",
-            "Use uCore Connections for Drive; this package writes nothing to Drive.",
+            IMPLEMENTED,
+            "Account-scoped local record store with read-only collection preview; "
+            "remote Drive/Vault transfer is not implemented here.",
         ),
     ]
 

@@ -62,6 +62,9 @@ EXPECTED_ROUTES = {
     ("POST", "/api/google/code/execute"),
     ("GET", "/api/google/dreambeans/briefing"),
     ("POST", "/api/google/dreambeans/briefing"),
+    ("POST", "/api/google/drive/preview"),
+    ("POST", "/api/google/drive/record"),
+    ("GET", "/api/google/drive/status"),
 }
 
 

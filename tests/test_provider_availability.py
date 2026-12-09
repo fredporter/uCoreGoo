@@ -55,7 +55,7 @@ class TestCapabilityInventory(CredentialFreeCase):
         for surface in ("chat_gemini", "grounded_search", "image", "notebook"):
             self.assertEqual(inventory[surface]["state"], SIMULATED, surface)
         self.assertEqual(inventory["chat_gems"]["state"], SIMULATED)
-        self.assertEqual(inventory["drive"]["state"], UNAVAILABLE)
+        self.assertEqual(inventory["drive"]["state"], IMPLEMENTED)
         self.assertEqual(inventory["editor_links"]["state"], IMPLEMENTED)
 
     def test_with_a_key_model_surfaces_become_implemented(self):

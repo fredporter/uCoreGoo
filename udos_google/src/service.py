@@ -1,12 +1,9 @@
-"""Service layer for Google bridge scaffolding."""
+"""Service layer for the Google bridge surfaces."""
 
 from __future__ import annotations
 
 import hashlib
-import json
 import os
-import time
-from pathlib import Path
 from typing import Any, Dict
 
 from .capabilities import (
@@ -19,43 +16,20 @@ from .capabilities import (
 )
 from .contracts import GoogleBridgeContract, default_google_contract
 from .dreambeans import build_briefing, needs_snapshot
+from .drive import DriveRecordStore
 
 
 class GoogleBridgeService:
-    """Service for Wave G route stubs and readiness."""
+    """Service for the Google bridge routes and their readiness."""
 
-    def __init__(self, contract: GoogleBridgeContract | None = None):
+    def __init__(
+        self,
+        contract: GoogleBridgeContract | None = None,
+        drive_store: DriveRecordStore | None = None,
+    ):
         self.contract = contract or default_google_contract()
         self._chat_sessions: dict[str, list[dict[str, str]]] = {}
-        self._drive_mirror: dict[str, dict[str, Any]] = {}
-        self._load_mirror_ledger()
-
-    def _ledger_path(self) -> Path:
-        udos_home = os.environ.get("UDOS_HOME", str(Path.home() / "Code" / ".udos"))
-        d = Path(udos_home) / "google"
-        try:
-            d.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
-        return d / "drive_mirror.json"
-
-    def _load_mirror_ledger(self) -> None:
-        p = self._ledger_path()
-        if p.is_file():
-            try:
-                data = json.loads(p.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    self._drive_mirror.update(data)
-            except Exception:
-                pass
-
-    def _save_mirror_ledger(self) -> None:
-        p = self._ledger_path()
-        try:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(json.dumps(self._drive_mirror, indent=2), encoding="utf-8")
-        except OSError:
-            pass
+        self.drive_store = drive_store or DriveRecordStore()
 
     def get_contract(self) -> Dict[str, Any]:
         """Return the Google bridge contract."""
@@ -458,35 +432,35 @@ class GoogleBridgeService:
         }
 
 
-    def drive_sync(
+    def drive_record(
         self,
+        account: str,
         document_id: str,
         content: str,
         vault_path: str | None = None,
     ) -> Dict[str, Any]:
-        """Mirror a vault document into a deterministic drive sync record."""
+        """Record local content for one explicit account; no Drive transfer."""
 
-        previous = self._drive_mirror.get(document_id)
-        revision = 1 if previous is None else int(previous.get("revision", 0)) + 1
-        checksum = hashlib.sha256(content.encode("utf-8")).hexdigest()
-        now = int(time.time())
+        return self.drive_store.record(account, document_id, content, vault_path=vault_path)
 
-        record = {
-            "document_id": document_id,
-            "vault_path": vault_path or f"vault://docs/{document_id}.md",
-            "checksum": checksum,
-            "revision": revision,
-            "synced_at": now,
-            "mode": "thin_mirror",
-        }
-        self._drive_mirror[document_id] = record
-        self._save_mirror_ledger()
+    def drive_preview(
+        self,
+        account: str,
+        vault_dir: str | None = None,
+    ) -> Dict[str, Any]:
+        """Return a read-only preview of one account's vault collection."""
 
-        return {
-            "status": "locally_recorded",
-            "remote_upload": "pending",
-            "record": record,
-        }
+        return self.drive_store.preview(account, vault_dir)
+
+    def drive_status(self, account: str | None = None) -> Dict[str, Any]:
+        """Return the local record store; read-only."""
+
+        return self.drive_store.status(account)
+
+    def drive_disconnect(self, account: str) -> Dict[str, Any]:
+        """Report that disconnecting is uCore's job, not this package's."""
+
+        return self.drive_store.disconnect(account)
 
     def dreambean_briefing(
         self,
@@ -498,64 +472,6 @@ class GoogleBridgeService:
         if snapshot is None:
             return needs_snapshot()
         return build_briefing(snapshot, date=date)
-
-    def sync_vault_directory(self, vault_dir: str | Path | None = None) -> Dict[str, Any]:
-        """Scan local vault directory and synchronize mirror records."""
-        root = Path(vault_dir).expanduser() if vault_dir else (Path.home() / "Vault")
-        if not root.exists() or not root.is_dir():
-            return {
-                "status": "skipped",
-                "reason": "directory_not_found",
-                "path": str(root),
-                "scanned": 0,
-                "synced": 0,
-            }
-
-        scanned = 0
-        updated = 0
-        unchanged = 0
-
-        for ext in ("*.md", "*.yaml"):
-            for file_path in root.rglob(ext):
-                if file_path.name.startswith("."):
-                    continue
-                scanned += 1
-                rel_path = str(file_path.relative_to(root))
-                try:
-                    content = file_path.read_text(encoding="utf-8", errors="replace")
-                    checksum = hashlib.sha256(content.encode("utf-8")).hexdigest()
-                    existing = self._drive_mirror.get(rel_path)
-                    if existing and existing.get("checksum") == checksum:
-                        unchanged += 1
-                        continue
-
-                    self.drive_sync(
-                        document_id=rel_path,
-                        content=content,
-                        vault_path=f"vault://{rel_path}",
-                    )
-                    updated += 1
-                except Exception:
-                    continue
-
-        return {
-            "status": "success",
-            "vault_path": str(root),
-            "scanned": scanned,
-            "updated": updated,
-            "unchanged": unchanged,
-            "total_records": len(self._drive_mirror),
-        }
-
-    def get_drive_record(self, document_id: str) -> Dict[str, Any] | None:
-        """Return the latest mirrored record for one document."""
-
-        return self._drive_mirror.get(document_id)
-
-    def list_drive_records(self) -> list[Dict[str, Any]]:
-        """Return all mirrored drive sync records."""
-
-        return [self._drive_mirror[key] for key in sorted(self._drive_mirror.keys())]
 
     def execute_notebook_cell(
         self,
@@ -744,67 +660,3 @@ class GoogleBridgeService:
                 body_lines.append(f"{text}\n")
 
         return "\n".join(fm_lines) + "\n".join(body_lines)
-
-    def get_vault_sync_status(self, vault_dir: str | Path | None = None) -> Dict[str, Any]:
-        """Compare local vault files with Drive mirror ledger and return status breakdown."""
-        root = Path(vault_dir).expanduser() if vault_dir else (Path.home() / "Vault")
-        if not root.exists() or not root.is_dir():
-            return {
-                "status": "skipped",
-                "reason": "directory_not_found",
-                "path": str(root),
-                "total_files": 0,
-                "mirrored_count": 0,
-                "modified_count": 0,
-                "unmirrored_count": 0,
-                "files": {},
-            }
-
-        files_status: Dict[str, Dict[str, Any]] = {}
-        mirrored = 0
-        modified = 0
-        unmirrored = 0
-
-        for ext in ("*.md", "*.yaml"):
-            for file_path in root.rglob(ext):
-                if file_path.name.startswith("."):
-                    continue
-                rel_path = str(file_path.relative_to(root))
-                try:
-                    content = file_path.read_text(encoding="utf-8", errors="replace")
-                    checksum = hashlib.sha256(content.encode("utf-8")).hexdigest()
-                    existing = self._drive_mirror.get(rel_path)
-                    if existing is None:
-                        unmirrored += 1
-                        files_status[rel_path] = {
-                            "status": "unmirrored",
-                            "revision": 0,
-                            "checksum": checksum,
-                        }
-                    elif existing.get("checksum") == checksum:
-                        mirrored += 1
-                        files_status[rel_path] = {
-                            "status": "mirrored",
-                            "revision": existing.get("revision", 1),
-                            "checksum": checksum,
-                        }
-                    else:
-                        modified += 1
-                        files_status[rel_path] = {
-                            "status": "modified_locally",
-                            "revision": existing.get("revision", 1),
-                            "checksum": checksum,
-                        }
-                except Exception:
-                    continue
-
-        return {
-            "status": "success",
-            "vault_path": str(root),
-            "total_files": len(files_status),
-            "mirrored_count": mirrored,
-            "modified_count": modified,
-            "unmirrored_count": unmirrored,
-            "files": files_status,
-        }
-
